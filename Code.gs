@@ -1,6 +1,6 @@
 /**
- * Digital Timetable + Relief — Google Apps Script (Code.gs) — v14
- * v14 — Kod contoh ABC1234 / CBA1234 terbina dalam app dan TIDAK BOLEH
+ * Digital Timetable + Relief — Google Apps Script (Code.gs) — v15
+ * v15 — sama seperti v14 (tiada perubahan fungsi): Kod contoh ABC1234 / CBA1234 terbina dalam app dan TIDAK BOLEH
  * didaftar atau ditulis ke Google Sheet (doPost menolaknya). Contoh itu
  * hanya wujud dalam app; mana-mana guru boleh buka tanpa pendaftaran.
  * SATU Google Sheet untuk BANYAK sekolah. Setiap sekolah disimpan dalam SATU
