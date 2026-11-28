@@ -1,6 +1,6 @@
 /**
- * Digital Timetable + Relief — Google Apps Script (Code.gs) — v15
- * v15 — sama seperti v14 (tiada perubahan fungsi): Kod contoh ABC1234 / CBA1234 terbina dalam app dan TIDAK BOLEH
+ * Digital Timetable + Relief — Google Apps Script (Code.gs) — v16
+ * v16 — Kod contoh ABC1234 / CBA1234 kini disimpan sebagai tab sekolah dalam Google Sheet (bukan lagi terbina dalam app).
  * didaftar atau ditulis ke Google Sheet (doPost menolaknya). Contoh itu
  * hanya wujud dalam app; mana-mana guru boleh buka tanpa pendaftaran.
  * SATU Google Sheet untuk BANYAK sekolah. Setiap sekolah disimpan dalam SATU
@@ -46,7 +46,8 @@
 var SPREADSHEET_ID = '12JX7U3KjfqRIr3HryEejK6xWqg2k8_ZH6YNTjDFQ45s';
 // Kata laluan pemilik Sheet (Naim). Guru sekolah guna PIN sekolah masing-masing.
 var ADMIN_KEY = '101010';
-// v14 — Kod contoh terbina dalam app; dilarang daftar/tulis ke Sheet.
+// v16 — Kod contoh disimpan dalam Sheet (di-seed admin dengan fail contoh).
+// Daftar dilarang; tulis hanya dengan kata laluan admin (seed/kemas kini).
 var DEMO_KODS = { ABC1234: 1, CBA1234: 1 };
 var MAX_COLS = 60;
 var PART_MAX_CHARS = 40000;
@@ -57,6 +58,18 @@ var APP_MANAGED_PARTS = ['Relief_Status'];
 
 function normKod_(kod) {
   return String(kod || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+/** Nama/jenis kod contoh dari bahagian Sekolah dalam tab (tanpa baris daftar). */
+function demoSchoolFromParts_(parts, kod) {
+  var nama = kod === 'CBA1234' ? 'SMK LEDANG' : 'SK LEDANG';
+  var jenis = kod === 'CBA1234' ? 'Menengah' : 'Rendah';
+  var sek = parts['Sekolah'];
+  if (Array.isArray(sek)) sek.forEach(function (r) {
+    if (!r) return;
+    if (String(r[0]) === 'Nama Sekolah' && r[1]) nama = String(r[1]);
+    if (String(r[0]) === 'Jenis' && r[1]) jenis = String(r[1]);
+  });
+  return { kod: kod, nama: nama, jenis: jenis, pin: '' };
 }
 function validKod_(kod) {
   return /^[A-Z0-9]{3,10}$/.test(normKod_(kod));
@@ -182,8 +195,20 @@ function doGet(e) {
     if (!validKod_(kod)) throw new Error('Kod sekolah diperlukan (cth ABC1234).');
     var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
     var school = findSchool_(ss, kod);
+    if (!school && DEMO_KODS[kod]) {
+      // v16 — Kod contoh tidak didaftar (tiada PIN). Baca terus tab sekolah
+      // jika sudah di-seed oleh admin; nama/jenis dari bahagian Sekolah.
+      var parts0 = readParts_(ss, kod);
+      if (!Object.keys(parts0).length) {
+        out = { ok: false, code: 'DEMO_TIADA', error: 'Jadual contoh ' + kod + ' belum dimuat naik ke Google Sheet ini. Muat naik fail contoh (' + kod + ') dari paparan Google Sheet dengan kata laluan admin.' };
+      } else {
+        school = demoSchoolFromParts_(parts0, kod);
+      }
+    }
     if (!school) {
-      out = { ok: false, code: 'NOT_REGISTERED', error: 'Kod sekolah ' + kod + ' belum berdaftar dalam Google Sheet ini. Daftar dahulu (perlukan kata laluan admin).' };
+      // v16 — DEMO_TIADA sudah ditetapkan di atas; jangan timpa dengan
+      // NOT_REGISTERED (app membezakan mesej "belum di-seed" dari "belum daftar").
+      if (!out) out = { ok: false, code: 'NOT_REGISTERED', error: 'Kod sekolah ' + kod + ' belum berdaftar dalam Google Sheet ini. Daftar dahulu (perlukan kata laluan admin).' };
     } else {
       var parts = readParts_(ss, kod);
       var state = readAppState_(parts);
@@ -228,8 +253,12 @@ function doPost(e) {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     var kod = normKod_(body.kod);
     if (!validKod_(kod)) throw new Error('Kod sekolah tidak sah (cth ABC1234).');
-    // v14 — Kod contoh milik app, bukan Sheet: tolak SEMUA tulis ke atasnya.
-    if (DEMO_KODS[kod]) throw new Error('Kod contoh ' + kod + ' tidak boleh ditulis ke Google Sheet — ia contoh terbina dalam app.');
+    // v16 — Kod contoh kini dalam Sheet. Tulis ke kod contoh hanya dengan kata
+    // laluan admin (seed / kemas kini contoh); guru biasa tanpa kata laluan
+    // admin tetap ditolak. (Kata laluan admin = perlindungan yang sama seperti
+    // tulis ke mana-mana sekolah lain dalam app ini.)
+    var keyAwal = String(body.key || '');
+    if (DEMO_KODS[kod] && keyAwal !== ADMIN_KEY) throw new Error('Kod contoh ' + kod + ' hanya boleh ditulis dengan kata laluan admin (seed contoh).');
     var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
     var school = findSchool_(ss, kod);
     var key = String(body.key || '');
@@ -238,6 +267,7 @@ function doPost(e) {
     // Daftar sekolah baharu hanya dengan kata laluan admin.
     if (body.action === 'register') {
       if (!isAdmin) throw new Error('Pendaftaran sekolah baharu perlukan kata laluan admin.');
+      if (DEMO_KODS[kod]) throw new Error('Kod contoh ' + kod + ' tidak boleh didaftar — ia jadual contoh dalam Google Sheet, bukan sekolah berdaftar.');
       if (school) throw new Error('Kod sekolah ' + kod + ' sudah berdaftar.');
       var nama = String(body.nama || '').trim();
       var jenis = String(body.jenis || '').trim();
@@ -250,7 +280,7 @@ function doPost(e) {
       out = { ok: true, kod: kod, nama: nama };
       return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
     }
-    if (!school) throw new Error('Kod sekolah ' + kod + ' belum berdaftar. Daftar dahulu.');
+    if (!school && !(DEMO_KODS[kod] && isAdmin)) throw new Error('Kod sekolah ' + kod + ' belum berdaftar. Daftar dahulu.');
     if (!isAdmin && !isSchoolPin) throw new Error('Kata laluan admin atau PIN sekolah salah.');
     var lock = LockService.getScriptLock(); lock.waitLock(30000);
     try {
@@ -284,6 +314,7 @@ function doPost(e) {
         out = { ok: true, kod: kod };
       } else if (body.action === 'migrate') {
         // Sekali sahaja: salin semua tab mentah gaya v11/v12 ke dalam tab sekolah ini.
+        if (DEMO_KODS[kod]) throw new Error('Migrasi tidak boleh digunakan pada kod contoh — seed dengan fail contoh.');
         if (!isAdmin) throw new Error('Migrasi perlukan kata laluan admin.');
         var names = [];
         ss.getSheets().forEach(function (sh) {
