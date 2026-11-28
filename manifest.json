@@ -1,7 +1,7 @@
 {
   "name": "Digital Timetable",
   "short_name": "Timetable",
-  "description": "Penjana jadual waktu guru, kelas dan bilik secara automatik, dengan sistem Relief guru tidak hadir. Satu Google Sheet untuk banyak sekolah (kod sekolah).",
+  "description": "Penjana jadual waktu guru, kelas dan bilik secara automatik, dengan sistem Relief guru tidak hadir. Satu Google Sheet untuk banyak sekolah (kod sekolah). Jadual contoh terbina dalam app: Rendah ABC1234, Menengah CBA1234.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

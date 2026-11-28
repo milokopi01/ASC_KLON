@@ -1,7 +1,10 @@
 /**
- * Digital Timetable + Relief — Google Apps Script (Code.gs) — v13
+ * Digital Timetable + Relief — Google Apps Script (Code.gs) — v14
+ * v14 — Kod contoh ABC1234 / CBA1234 terbina dalam app dan TIDAK BOLEH
+ * didaftar atau ditulis ke Google Sheet (doPost menolaknya). Contoh itu
+ * hanya wujud dalam app; mana-mana guru boleh buka tanpa pendaftaran.
  * SATU Google Sheet untuk BANYAK sekolah. Setiap sekolah disimpan dalam SATU
- * tab yang dinamakan mengikut KOD SEKOLAH (cth "JBA1001"). Hanya pengguna yang
+ * tab yang dinamakan mengikut KOD SEKOLAH (cth "SKM1234"). Hanya pengguna yang
  * menggunakan kod sekolah yang sama boleh membaca/menulis data sekolah itu.
  *
  * REKA BENTUK (kenapa begini):
@@ -43,6 +46,8 @@
 var SPREADSHEET_ID = '12JX7U3KjfqRIr3HryEejK6xWqg2k8_ZH6YNTjDFQ45s';
 // Kata laluan pemilik Sheet (Naim). Guru sekolah guna PIN sekolah masing-masing.
 var ADMIN_KEY = '101010';
+// v14 — Kod contoh terbina dalam app; dilarang daftar/tulis ke Sheet.
+var DEMO_KODS = { ABC1234: 1, CBA1234: 1 };
 var MAX_COLS = 60;
 var PART_MAX_CHARS = 40000;
 var REGISTRY_TAB = '_SEKOLAH';
@@ -174,7 +179,7 @@ function doGet(e) {
   var out;
   try {
     var kod = normKod_(e && e.parameter && e.parameter.kod);
-    if (!validKod_(kod)) throw new Error('Kod sekolah diperlukan (cth JBA1001).');
+    if (!validKod_(kod)) throw new Error('Kod sekolah diperlukan (cth ABC1234).');
     var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
     var school = findSchool_(ss, kod);
     if (!school) {
@@ -222,7 +227,9 @@ function doPost(e) {
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     var kod = normKod_(body.kod);
-    if (!validKod_(kod)) throw new Error('Kod sekolah tidak sah (cth JBA1001).');
+    if (!validKod_(kod)) throw new Error('Kod sekolah tidak sah (cth ABC1234).');
+    // v14 — Kod contoh milik app, bukan Sheet: tolak SEMUA tulis ke atasnya.
+    if (DEMO_KODS[kod]) throw new Error('Kod contoh ' + kod + ' tidak boleh ditulis ke Google Sheet — ia contoh terbina dalam app.');
     var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
     var school = findSchool_(ss, kod);
     var key = String(body.key || '');
