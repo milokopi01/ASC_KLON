@@ -511,7 +511,7 @@ else root.ReliefEngine=api;
    off    = { "d-p": true }  (teacher / class / subject)
    ========================================================= */
 const KEY = 'digital-timetable-data-v2';
-const DEFAULT_API = 'https://script.google.com/macros/s/AKfycbxeCZqUXj4Vqq9ExZn4yNwN8xfmtYc7CM6mzB_eDIJ281dANh6p_3oZDNhBC3mKGcSX/exec';
+const DEFAULT_API = 'https://script.google.com/macros/s/AKfycbzzBaiO66WsvkUolKmlaGJ-ntINtBrXEkOzag-l9mU--Dh7VC2uI0wzx7fHzT0BUswu/exec'; // v17 — SATU URL tetap untuk semua pengguna (deployment Naim 2026-11-29). Tiada tetapan URL dalam app.
 const PALETTE = ['#f59e0b','#22d3ee','#34d399','#f472b6','#a3e635','#fb923c','#60a5fa','#facc15','#f87171','#2dd4bf','#c084fc','#fda4af','#93c5fd','#86efac','#fcd34d','#67e8f9','#fdba74','#bef264','#a5b4fc','#f9a8d4'];
 const ALL_DAYS = ['Ahad','Isnin','Selasa','Rabu','Khamis','Jumaat','Sabtu'];
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -533,9 +533,10 @@ function blank() {
   return {
     // v13 — kodSekolah/namaSekolah/jenisSekolah: kunci sekolah dalam SATU Google Sheet
     // (tab Sekolah dalam Excel / tab _SEKOLAH di Sheet). sessions: dari tab Sesi.
-    // sheetUrlsByState: pemetaan pilihan huruf negeri -> URL Apps Script
-    // (cth {J:'https://.../exec'}); kosong = guna sheetUrl untuk semua sekolah.
-    settings: { school: '', year: String(new Date().getFullYear()), days: ['Isnin','Selasa','Rabu','Khamis','Jumaat'], periods: 10, times: defaultTimes(10), breaks: [], sheetUrl: DEFAULT_API, autoSync: true, extraTabs: '', blockOverrides: [], teacherFilters: defaultTeacherFilters(), kodSekolah: '', namaSekolah: '', jenisSekolah: '', sessions: [], sheetUrlsByState: {}, mingguSekolah: 'auto', kepalaSurat: { tajuk: 'JADUAL RELIEF GURU', sekolah: '', alamat: '', kod: '', tel: '', faks: '', email: '', logo: '' } },
+    // v17 — URL Apps Script TETAP (DEFAULT_API) untuk semua pengguna; tiada lagi
+    // sheetUrl / sheetUrlsByState dalam settings — semua sekolah baca dari SATU
+    // Google Sheet yang sama. Nilai lama dalam simpanan peranti diabaikan.
+    settings: { school: '', year: String(new Date().getFullYear()), days: ['Isnin','Selasa','Rabu','Khamis','Jumaat'], periods: 10, times: defaultTimes(10), breaks: [], autoSync: true, extraTabs: '', blockOverrides: [], teacherFilters: defaultTeacherFilters(), kodSekolah: '', namaSekolah: '', jenisSekolah: '', sessions: [], mingguSekolah: 'auto', kepalaSurat: { tajuk: 'JADUAL RELIEF GURU', sekolah: '', alamat: '', kod: '', tel: '', faks: '', email: '', logo: '' } },
     subjects: [], classes: [], rooms: [], teachers: [], lessons: [], cards: [],
     // v13 — Relief: freeze = [{guru, sebab}]; status = {tarikh: {singkatan: {reason, blocked:[], ajarSendiri:[]}}};
     // rekod = [{tarikh, hari, waktu, kelas, subjek, guruAsal, pengganti}]; draft = {tarikh, rows} kerja hari ini.
@@ -546,11 +547,9 @@ function blank() {
 // kata laluan admin (pemilik Sheet) ATAU PIN sekolah — backend terima kedua-duanya.
 const schoolPin = () => { try { return localStorage.getItem('dt-school-pin') || ''; } catch (e) { return ''; } };
 const setSchoolPin = v => { try { localStorage.setItem('dt-school-pin', v); } catch (e) {} };
-// URL Apps Script untuk kod sekolah ini (pecahan ikut negeri jika dipetakan).
-function sheetUrlFor(kod) {
-  const m = DB.settings.sheetUrlsByState || {};
-  return (kod && m[kod.charAt(0)]) || DB.settings.sheetUrl;
-}
+// v17 — SATU URL Apps Script tetap untuk semua kod sekolah. Fungsi ini dikekalkan
+// supaya semua tempat yang memanggilnya tidak perlu diubah.
+function sheetUrlFor(kod) { return DEFAULT_API; }
 const normKod = k => String(k || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 // v16 — Jadual contoh TIDAK lagi terbina dalam app. ABC1234 (Rendah) dan
 // CBA1234 (Menengah) disimpan sebagai tab sekolah dalam Google Sheet yang
@@ -571,7 +570,7 @@ async function bukaContoh(kod) {
   kod = normKod(kod);
   if (!isDemoKod(kod)) return toast('Kod contoh tidak dijumpai.');
   const url = sheetUrlFor(kod).trim();
-  if (!/script\.google\.com\/macros\//.test(url)) return toast('Perlukan URL Apps Script (/exec) — tampal URL dalam Tetapan > Google Sheet.');
+  if (!/script\.google\.com\/macros\//.test(url)) return toast('Apps Script tidak dapat dihubungi — semak sambungan internet.');
   mulaDemo();
   try {
     const r = await fetch(url + (url.includes('?') ? '&' : '?') + 'kod=' + encodeURIComponent(kod) + '&_=' + Date.now(), { cache: 'no-store', redirect: 'follow' });
@@ -582,11 +581,11 @@ async function bukaContoh(kod) {
       : (j.error || 'Apps Script ralat'));
     if (j.hasState && j.state) {
       const saved = j.state;
-      Object.assign(saved.settings, { sheetUrl: DB.settings.sheetUrl, autoSync: DB.settings.autoSync, extraTabs: DB.settings.extraTabs, sheetUrlsByState: DB.settings.sheetUrlsByState || {}, kodSekolah: j.kod, namaSekolah: j.nama, jenisSekolah: j.jenis });
+      Object.assign(saved.settings, { autoSync: DB.settings.autoSync, extraTabs: DB.settings.extraTabs, kodSekolah: j.kod, namaSekolah: j.nama, jenisSekolah: j.jenis });
       DB = saved; normalize();
     } else {
       const res = buildFromTabs(j.tabs, () => {});
-      res.d.settings.sheetUrl = DB.settings.sheetUrl; res.d.settings.autoSync = DB.settings.autoSync; res.d.settings.extraTabs = DB.settings.extraTabs; res.d.settings.sheetUrlsByState = DB.settings.sheetUrlsByState || {};
+      res.d.settings.autoSync = DB.settings.autoSync; res.d.settings.extraTabs = DB.settings.extraTabs;
       DB = res.d; normalize();
     }
     toast('Contoh ' + (DB.settings.namaSekolah || kod) + ' dibuka dari Google Sheet — perubahan tidak disimpan. Tutup app untuk kembali ke asal.');
@@ -642,7 +641,7 @@ function save() { if (demoMode) return; try { localStorage.setItem(KEY, JSON.str
 // Auto-simpan ke Google Sheet (jika dipautkan ke Apps Script & kata laluan admin disimpan).
 let pushTimer = null, suppressPush = false;
 const adminKey = () => { try { return localStorage.getItem('dt-admin-key') || '101010'; } catch (e) { return ''; } };
-const canPush = () => typeof fetch === 'function' && /script\.google\.com\/macros\//.test((DB && DB.settings.sheetUrl) || '') && !!adminKey();
+const canPush = () => typeof fetch === 'function' && /script\.google\.com\/macros\//.test(DEFAULT_API) && !!adminKey();
 function schedulePush() { if (suppressPush || !canPush()) return; clearTimeout(pushTimer); pushTimer = setTimeout(pushToSheet, 3000); }
 function readableRows() {
   const rows = [['Hari', 'Waktu', 'Masa', 'Kelas', 'Subjek', 'Guru', 'Bilik', 'Bil. waktu', 'Kunci']];
@@ -791,27 +790,23 @@ const VIEWS = {
 
   sheet() {
     const S = DB.settings;
-    const stateText = Object.entries(S.sheetUrlsByState || {}).map(([k, v]) => k + '=' + v).join('\n');
     return head('Google Sheet / Excel aSc', 'Masukkan data hasil eksport aSc TimeTables. Jadual lengkap sekolah akan terbina secara automatik.') + demoBanner() +
     `<div class="card hero"><h3>🏫 Sekolah semasa: ${esc(S.namaSekolah || S.school || '—')} (${esc(S.kodSekolah || '—')})</h3>
       <p class="muted">Semua baca/tulis di halaman ini hanya untuk kod sekolah di atas. Sekolah lain dalam Google Sheet yang sama tidak terjejas. <button class="btn sm" onclick="tukarSekolah()">Tukar sekolah</button></p>
-      <h3>🔗 URL Apps Script (/exec)</h3>
-      <p class="muted">v14 membaca data melalui Apps Script sahaja (data ditapis ikut kod sekolah di server). Tampal URL /exec Code.gs v14 di bawah.</p>
-      <label>URL Apps Script (/exec)</label><input id="g_url" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(S.sheetUrl)}">
+      <h3>🔗 Google Sheet (satu untuk semua sekolah)</h3>
+      <p class="muted">Semua pengguna membaca dari SATU Google Sheet yang sama melalui Apps Script di bawah. URL ini tetap dan tidak boleh diubah dalam app.</p>
+      <div style="word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px;font-size:12px">${esc(DEFAULT_API)}</div>
       <div style="margin-top:10px"><label style="text-transform:none;font-size:14px;color:var(--text);display:flex;gap:8px;align-items:center"><input type="checkbox" id="g_auto" ${S.autoSync ? 'checked' : ''}> Segerak automatik setiap kali aplikasi dibuka (jika ada internet)</label></div>
       <details style="margin-top:10px"><summary class="muted" style="cursor:pointer">Tetapan lanjut</summary>
         <label style="margin-top:10px">Nama tab subjek tambahan (satu setiap baris)</label>
         <textarea id="g_extra" rows="3" style="width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px;color:var(--text)" placeholder="cth: PENDIDIKAN JASMANI DAN K2942">${esc(S.extraTabs)}</textarea>
         <p class="muted" style="font-size:12px">Biasanya tidak perlu. Gunakan jika nama tab subjek dipendekkan oleh aSc dan jadual subjek itu tidak dimuatkan.</p>
-        <label style="margin-top:10px">URL Apps Script ikut negeri (pilihan — untuk pecahan satu Sheet setiap negeri)</label>
-        <textarea id="g_state" rows="3" style="width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px;color:var(--text)" placeholder="cth:&#10;J=https://script.google.com/macros/s/.../exec&#10;K=https://script.google.com/macros/s/.../exec">${esc(stateText)}</textarea>
-        <p class="muted" style="font-size:12px">Satu baris setiap negeri: huruf pertama kod sekolah = URL Sheet negeri itu (J=Johor, K=Kedah...). Kosongkan jika masih satu Sheet untuk semua sekolah.</p>
       </details>
       <div class="row" style="margin-top:14px"><button class="btn pri big" id="g_btn" onclick="syncSheet(true)">⚡ Muat & bina jadual</button>
-      ${S.sheetUrl ? `<button class="btn" onclick="shareLink()">📋 Salin pautan app untuk guru</button>` : ''}</div>
+      <button class="btn" onclick="shareLink()">📋 Salin pautan app untuk guru</button></div>
       <div class="progress"><i id="g_bar"></i></div><div id="g_log" class="muted" style="margin-top:10px;font-size:13px"></div>
     </div>
-    <div class="card"><h3>🗂 Urus data Google Sheet (sekolah ${esc(S.kodSekolah || '—')} sahaja)</h3><p class="muted">Kosongkan data sekolah ini, atau ganti dengan fail Excel baharu. Perlu URL Apps Script (/exec) dan kata laluan admin ATAU PIN sekolah.</p>
+    <div class="card"><h3>🗂 Urus data Google Sheet (sekolah ${esc(S.kodSekolah || '—')} sahaja)</h3><p class="muted">Kosongkan data sekolah ini, atau ganti dengan fail Excel baharu. Perlu kata laluan admin ATAU PIN sekolah.</p>
       <div class="row"><div style="flex:1"><label>Kata laluan admin</label><input id="g_key" type="password" placeholder="101010" autocomplete="off" value="${esc(adminKey())}" onchange="try{localStorage.setItem('dt-admin-key',this.value.trim())}catch(e){};schedulePush()"></div>
       <div style="flex:1"><label>PIN sekolah</label><input id="g_pin" type="password" placeholder="4-8 digit" autocomplete="off" value="${esc(schoolPin())}" onchange="setSchoolPin(this.value.trim())"></div></div>
       <small class="muted">Bila kata laluan diisi, setiap perubahan dalam app disimpan automatik ke Google Sheet (keadaan penuh app). Guru sekolah guna PIN sekolah sahaja — kata laluan admin tidak perlu dikongsi.</small>
@@ -2031,7 +2026,6 @@ const norm = v => String(v ?? '').replace(/\s+/g, ' ').trim();
 const up = v => norm(v).toUpperCase();
 const dayName = v => DAY_FULL[up(v)] || DAY_ABBR[up(v).slice(0, 3)] || null;
 
-function sheetId(url) { const m = String(url).match(/\/d\/([a-zA-Z0-9-_]{20,})/); return m ? m[1] : (/^[a-zA-Z0-9-_]{20,}$/.test(String(url).trim()) ? String(url).trim() : null); }
 function parseCSV(text) {
   const rows = []; let row = [], f = '', q = false;
   for (let i = 0; i < text.length; i++) {
@@ -2162,10 +2156,9 @@ function buildFromTabs(tabs, log) {
   }
 
   const d = blank();
-  Object.assign(d.settings, { school: metaSek['Nama Sekolah'] || old.school, year: metaSek['Tahun'] || old.year, sheetUrl: old.sheetUrl, autoSync: old.autoSync, extraTabs: old.extraTabs, days, periods: P,
+  Object.assign(d.settings, { school: metaSek['Nama Sekolah'] || old.school, year: metaSek['Tahun'] || old.year, autoSync: old.autoSync, extraTabs: old.extraTabs, days, periods: P,
     kodSekolah: kodFail || old.kodSekolah, namaSekolah: metaSek['Nama Sekolah'] || old.namaSekolah, jenisSekolah: metaSek['Jenis'] || old.jenisSekolah,
     sessions: sessions.length ? sessions : old.sessions,
-    sheetUrlsByState: old.sheetUrlsByState,
     times: masaTimes || (old.periods === P && old.times.length === P ? old.times : defaultTimes(P)),
     breaks: masaBreaks !== null ? masaBreaks : (old.periods === P ? old.breaks : []) });
 
@@ -2281,23 +2274,14 @@ function applyImport(res, log) {
   toast('Jadual sekolah siap dimuatkan!');
 }
 // v13 — Pemetaan URL ikut negeri: satu baris setiap negeri, cth "J=https://script.google.com/macros/s/.../exec".
-function parseStateUrls(text) {
-  const m = {};
-  String(text || '').split('\n').forEach(line => {
-    const mm = /^\s*([A-Za-z])\s*=\s*(https?:\/\/\S+)\s*$/.exec(line);
-    if (mm) m[mm[1].toUpperCase()] = mm[2];
-  });
-  return m;
-}
 let syncing = false;
 async function syncSheet(manual) {
   if (syncing) return;
   const S = DB.settings;
   if (demoMode || isDemoKod(S.kodSekolah)) { if (manual) toast('Mod contoh — data contoh tidak disegerak ke Google Sheet.'); return; }
-  // v13 — segerak perlukan kod sekolah; paparan gate tidak ada medan #g_url.
-  if (manual && $('#g_url')) {
-    S.sheetUrl = $('#g_url').value.trim(); S.autoSync = $('#g_auto').checked; S.extraTabs = $('#g_extra').value;
-    const st = $('#g_state'); if (st) S.sheetUrlsByState = parseStateUrls(st.value);
+  // v17 — tiada lagi medan URL dalam app; URL Apps Script tetap (DEFAULT_API).
+  if (manual && $('#g_auto')) {
+    S.autoSync = $('#g_auto').checked; S.extraTabs = $('#g_extra').value;
     save();
   }
   if (!S.kodSekolah) { if (manual) toast('Masukkan kod sekolah dahulu.'); return; }
@@ -2305,7 +2289,7 @@ async function syncSheet(manual) {
   const apiUrl = sheetUrlFor(S.kodSekolah).trim();
   const logEl = manual ? ($('#g_log') || $('#gateLog')) : null, bar = manual ? $('#g_bar') : null;
   const lines = []; const log = m => { lines.push(m); if (logEl) logEl.innerHTML = lines.map(esc).join('<br>'); };
-  if (!/script\.google(usercontent)?\.com\/macros\//.test(apiUrl)) { log('✖ Perlukan URL Apps Script (/exec) — v13 tidak lagi membaca Google Sheet terus (data ditapis ikut kod sekolah di server).'); if (manual) toast('Perlukan URL Apps Script (/exec).'); return; }
+  if (!/script\.google(usercontent)?\.com\/macros\//.test(apiUrl)) { log('✖ URL Apps Script tidak sah — hubungi admin.'); if (manual) toast('URL Apps Script tidak sah.'); return; }
   syncing = true; const btn = manual ? $('#g_btn') : null; if (btn) { btn.disabled = true; btn.textContent = '⏳ Memuatkan...'; }
   try {
     log('⏳ Menghubungi Apps Script (' + S.kodSekolah + ') ...'); if (bar) bar.style.width = '30%';
@@ -2324,7 +2308,7 @@ async function syncSheet(manual) {
     if (bar) bar.style.width = '80%';
     if (j.hasState && j.state) {
       const saved = j.state;
-      Object.assign(saved.settings, { sheetUrl: S.sheetUrl, autoSync: S.autoSync, extraTabs: S.extraTabs, sheetUrlsByState: S.sheetUrlsByState || {}, kodSekolah: j.kod, namaSekolah: j.nama, jenisSekolah: j.jenis });
+      Object.assign(saved.settings, { autoSync: S.autoSync, extraTabs: S.extraTabs, kodSekolah: j.kod, namaSekolah: j.nama, jenisSekolah: j.jenis });
       suppressPush = true; DB = saved; normalize(); save(); suppressPush = false;
       log('✓ Data ' + (j.nama || j.kod) + ' dimuat dari Google Sheet.'); if (bar) bar.style.width = '100%';
       if (manual) setTimeout(() => go('view'), 900); else go(current === 'home' ? 'view' : current);
@@ -2332,7 +2316,7 @@ async function syncSheet(manual) {
     }
     log('• ' + Object.keys(j.tabs).length + ' bahagian diterima' + (j.name ? ' dari "' + j.name + '"' : ''));
     const res = buildFromTabs(j.tabs, log);
-    res.d.settings.sheetUrl = S.sheetUrl; res.d.settings.autoSync = S.autoSync; res.d.settings.extraTabs = S.extraTabs; res.d.settings.sheetUrlsByState = S.sheetUrlsByState || {};
+    res.d.settings.autoSync = S.autoSync; res.d.settings.extraTabs = S.extraTabs;
     applyImport(res, log); if (bar) bar.style.width = '100%';
     if (manual) setTimeout(() => go('view'), 900); else go(current === 'home' ? 'view' : current);
   } catch (e) {
@@ -2536,14 +2520,14 @@ async function uploadXlsxToSheet(file) {
     const dbLama = DB;
     try {
       const res = buildFromTabs(tabs, blog);
-      const urlLama = DB.settings.sheetUrl, autoLama = DB.settings.autoSync, extraLama = DB.settings.extraTabs, stateLama = DB.settings.sheetUrlsByState;
+      const autoLama = DB.settings.autoSync, extraLama = DB.settings.extraTabs;
       if (isDemoKod(upKod)) {
         // v16 — Seed contoh: import bersih dari fail sahaja. Data sekolah yang
         // sedang dibuka (rekod/status relief, blok slot, tapisan guru) tidak
         // digabung ke dalam contoh — DB sementara dikosongkan sebelum applyImport.
         DB = blank();
       }
-      res.d.settings.sheetUrl = urlLama; res.d.settings.autoSync = autoLama; res.d.settings.extraTabs = extraLama; res.d.settings.sheetUrlsByState = stateLama || {};
+      res.d.settings.autoSync = autoLama; res.d.settings.extraTabs = extraLama;
       applyImport(res, blog);
     } catch (e) { DB = dbLama; normalize(); throw e; } finally { suppressPush = false; }
     schedulePush(); // satu simpanan latar _APP_STATE selepas 3s, bukan serta-merta
@@ -2562,12 +2546,12 @@ async function importXlsxFile(file) {
     const tabs = await readXlsxTabs(file);
     log('• ' + Object.keys(tabs).length + ' tab dibaca');
     const res = buildFromTabs(tabs, log);
-    res.d.settings.sheetUrl = DB.settings.sheetUrl; res.d.settings.autoSync = DB.settings.autoSync; res.d.settings.extraTabs = DB.settings.extraTabs;
+    res.d.settings.autoSync = DB.settings.autoSync; res.d.settings.extraTabs = DB.settings.extraTabs;
     applyImport(res, log);
     setTimeout(() => go('view'), 900);
   } catch (e) { log('✖ ' + e.message); }
 }
-function appLink() { if (/script\.google/.test(DB.settings.sheetUrl)) return location.origin + location.pathname + '?api=' + encodeURIComponent(DB.settings.sheetUrl); const id = sheetId(DB.settings.sheetUrl); return location.origin + location.pathname + (id ? '?sheet=' + id : ''); }
+function appLink() { return location.origin + location.pathname; } // v17 — URL Sheet tetap; pautan kongsi tidak lagi bawa ?api= / ?sheet=
 function shareLink() { const l = appLink(); (navigator.clipboard ? navigator.clipboard.writeText(l) : Promise.reject()).then(() => toast('Pautan disalin: guru boleh buka terus jadual.'), () => prompt('Salin pautan ini:', l)); }
 
 /* =========================================================
@@ -3368,18 +3352,13 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 }
 
 (function start() {
-  const qp = new URLSearchParams(location.search).get('sheet');
-  if (qp && sheetId(qp)) {
-    if (sheetId(DB.settings.sheetUrl) !== qp) { DB.settings.sheetUrl = 'https://docs.google.com/spreadsheets/d/' + qp + '/edit'; DB.settings.autoSync = true; save(); }
-  }
-  if (!DB.settings.sheetUrl || /docs\.google\.com\/spreadsheets\/d\/12JX7U3K/.test(DB.settings.sheetUrl)) { DB.settings.sheetUrl = DEFAULT_API; DB.settings.autoSync = true; save(); }
-  const api = new URLSearchParams(location.search).get('api');
-  if (api && /^https:\/\/script\.google\.com\/macros\//.test(api) && DB.settings.sheetUrl !== api) { DB.settings.sheetUrl = api; DB.settings.autoSync = true; save(); }
+  // v17 — URL Apps Script tetap (DEFAULT_API). Parameter ?sheet= / ?api= lama
+  // diabaikan — semua pengguna baca dari SATU Google Sheet yang sama.
   // v14 — kod contoh tidak pernah disimpan; jika tersimpan (versi lama),
   // kosongkan supaya pintu kod ditunjukkan dan contoh dibuka segar.
   if (isDemoKod(DB.settings.kodSekolah)) { DB.settings.kodSekolah = ''; DB.settings.namaSekolah = ''; DB.settings.jenisSekolah = ''; save(); }
   go(DB.cards.length ? 'view' : 'home');
-  if (DB.settings.sheetUrl && DB.settings.autoSync && navigator.onLine) syncSheet(false);
+  if (DB.settings.autoSync && navigator.onLine) syncSheet(false);
 })();
 </script>
 
