@@ -1,5 +1,8 @@
 /**
- * Digital Timetable + Relief — Google Apps Script (Code.gs) — v16
+ * Digital Timetable + Relief — Google Apps Script (Code.gs) — v18
+ * v18 — Daftar/Log Masuk: semua pengguna mesti daftar (Nama, Emel, Kata Laluan,
+ * Kod Sekolah) dan log masuk sebelum guna app; Master Admin hanya kata laluan
+ * 202020. Akaun disimpan dalam tab _PENGGUNA (hash SHA-256 + salt, token 30 hari).
  * v16 — Kod contoh ABC1234 / CBA1234 kini disimpan sebagai tab sekolah dalam Google Sheet (bukan lagi terbina dalam app).
  * didaftar atau ditulis ke Google Sheet (doPost menolaknya). Contoh itu
  * hanya wujud dalam app; mana-mana guru boleh buka tanpa pendaftaran.
@@ -49,6 +52,12 @@ var ADMIN_KEY = '101010';
 // v16 — Kod contoh disimpan dalam Sheet (di-seed admin dengan fail contoh).
 // Daftar dilarang; tulis hanya dengan kata laluan admin (seed/kemas kini).
 var DEMO_KODS = { ABC1234: 1, CBA1234: 1 };
+// v18 — Akaun pengguna. MASTER_PASSWORD = kata laluan log masuk Master Admin
+// (202020). Akaun master juga disimpan (hash) dalam tab _PENGGUNA.
+var USERS_TAB = '_PENGGUNA';
+var USERS_HEADER = ['Nama', 'Emel', 'Hash', 'Salt', 'Kod Sekolah', 'Peranan', 'Tarikh Daftar', 'Token', 'Token Luput'];
+var MASTER_PASSWORD = '202020';
+var TOKEN_HARI = 30;
 var MAX_COLS = 60;
 var PART_MAX_CHARS = 40000;
 var REGISTRY_TAB = '_SEKOLAH';
@@ -98,6 +107,111 @@ function findSchool_(ss, kod) {
   var rows = registryRows_(ss);
   for (var i = 0; i < rows.length; i++) if (rows[i].kod === kod) return rows[i];
   return null;
+}
+/** v18 — Akaun pengguna dalam tab _PENGGUNA. Kata laluan disimpan sebagai
+ *  hash SHA-256 + salt (bukan teks jelas). Sesi = token rawak, luput 30 hari. */
+function sha256Hex_(s) {
+  var b = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(s));
+  var hex = '';
+  for (var i = 0; i < b.length; i++) { var h = (b[i] & 0xFF).toString(16); hex += h.length === 1 ? '0' + h : h; }
+  return hex;
+}
+function buatSalt_() { return Utilities.getUuid().replace(/-/g, '').slice(0, 16); }
+function usersSheet_(ss) {
+  var sh = ss.getSheetByName(USERS_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(USERS_TAB);
+    sh.getRange(1, 1, 1, USERS_HEADER.length).setValues([USERS_HEADER]);
+    sh.getRange(1, 1, 1, USERS_HEADER.length).setFontWeight('bold');
+  }
+  return sh;
+}
+function usersRows_(ss) {
+  var sh = usersSheet_(ss);
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  var vals = sh.getRange(2, 1, last - 1, USERS_HEADER.length).getDisplayValues();
+  var out = [];
+  vals.forEach(function (r, i) {
+    if (!String(r[1] || '').trim()) return;
+    out.push({ row: i + 2, nama: String(r[0] || ''), emel: String(r[1] || '').toLowerCase(), hash: String(r[2] || ''), salt: String(r[3] || ''), kod: normKod_(r[4]), peranan: String(r[5] || 'guru'), daftar: String(r[6] || ''), token: String(r[7] || ''), luput: String(r[8] || '') });
+  });
+  return out;
+}
+function tulisPengguna_(ss, u) {
+  var sh = usersSheet_(ss);
+  sh.getRange(u.row, 1, 1, USERS_HEADER.length).setValues([[u.nama, u.emel, u.hash, u.salt, u.kod, u.peranan, u.daftar, u.token || '', u.luput || '']]);
+}
+function cariPengguna_(ss, emel) {
+  var e = String(emel || '').toLowerCase().trim();
+  var rows = usersRows_(ss);
+  for (var i = 0; i < rows.length; i++) if (rows[i].emel === e) return rows[i];
+  return null;
+}
+/** Pastikan akaun Master Admin wujud dalam Sheet (hash kata laluan 202020).
+ *  Jika MASTER_PASSWORD ditukar dalam kod, hash dalam Sheet dikemas kini. */
+function pastikanMaster_(ss) {
+  var m = cariPengguna_(ss, 'master@admin');
+  if (!m) {
+    var sh = usersSheet_(ss);
+    var salt = buatSalt_();
+    sh.appendRow(['Master Admin', 'master@admin', sha256Hex_(salt + ':' + MASTER_PASSWORD), salt, '', 'master', new Date().toISOString().slice(0, 10), '', '']);
+    return cariPengguna_(ss, 'master@admin');
+  }
+  if (sha256Hex_(m.salt + ':' + MASTER_PASSWORD) !== m.hash) {
+    m.salt = buatSalt_(); m.hash = sha256Hex_(m.salt + ':' + MASTER_PASSWORD);
+    tulisPengguna_(ss, m);
+  }
+  return m;
+}
+function buatToken_(ss, u) {
+  u.token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 16);
+  u.luput = new Date(Date.now() + TOKEN_HARI * 24 * 3600 * 1000).toISOString();
+  tulisPengguna_(ss, u);
+  return { token: u.token, luput: u.luput };
+}
+function semakToken_(ss, emel, token) {
+  if (!emel || !token) return null;
+  var u = cariPengguna_(ss, emel);
+  if (!u || !u.token || u.token !== String(token)) return null;
+  if (!u.luput || new Date(u.luput).getTime() < Date.now()) return null;
+  return u;
+}
+function sesiOut_(u, t) { return { ok: true, nama: u.nama, emel: u.emel, kod: u.kod, peranan: u.peranan, token: t.token, luput: t.luput }; }
+function daftarPengguna_(ss, body) {
+  pastikanMaster_(ss);
+  var nama = String(body.nama || '').trim();
+  var emel = String(body.emel || '').toLowerCase().trim();
+  var pass = String(body.password || '');
+  var kod = normKod_(body.kod);
+  if (!nama) throw new Error('Nama diperlukan.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emel)) throw new Error('Emel tidak sah.');
+  if (pass.length < 6) throw new Error('Kata laluan sekurang-kurangnya 6 aksara.');
+  if (!validKod_(kod)) throw new Error('Kod sekolah tidak sah (cth SKM1234).');
+  var school = findSchool_(ss, kod);
+  if (!school && !DEMO_KODS[kod]) throw new Error('Kod sekolah ' + kod + ' belum berdaftar — minta Master Admin daftarkan sekolah dahulu.');
+  if (cariPengguna_(ss, emel)) throw new Error('Emel sudah didaftar — sila log masuk.');
+  var salt = buatSalt_();
+  var sh = usersSheet_(ss);
+  sh.appendRow([nama, emel, sha256Hex_(salt + ':' + pass), salt, kod, 'guru', new Date().toISOString().slice(0, 10), '', '']);
+  var u = cariPengguna_(ss, emel);
+  return sesiOut_(u, buatToken_(ss, u));
+}
+function logMasuk_(ss, body) {
+  var emel = String(body.emel || '').toLowerCase().trim();
+  var pass = String(body.password || '');
+  var kod = normKod_(body.kod);
+  var u = cariPengguna_(ss, emel);
+  if (!u) throw new Error('Emel tidak dijumpai — sila daftar dahulu.');
+  if (sha256Hex_(u.salt + ':' + pass) !== u.hash) throw new Error('Kata laluan salah.');
+  if (u.peranan !== 'master' && normKod_(u.kod) !== kod) throw new Error('Kod sekolah tidak sepadan dengan akaun ini.');
+  return sesiOut_(u, buatToken_(ss, u));
+}
+function logMasukMaster_(ss, body) {
+  var m = pastikanMaster_(ss);
+  var pass = String(body.password || '');
+  if (sha256Hex_(m.salt + ':' + pass) !== m.hash) throw new Error('Kata laluan Master Admin salah.');
+  return sesiOut_(m, buatToken_(ss, m));
 }
 function schoolSheet_(ss, kod, create) {
   var sh = ss.getSheetByName(kod);
@@ -194,6 +308,9 @@ function doGet(e) {
     var kod = normKod_(e && e.parameter && e.parameter.kod);
     if (!validKod_(kod)) throw new Error('Kod sekolah diperlukan (cth ABC1234).');
     var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+    // v18 — semua bacaan perlukan sesi log masuk yang sah.
+    var user = semakToken_(ss, e.parameter && e.parameter.emel, e.parameter && e.parameter.token);
+    if (!user) throw new Error('LOGIN_DIPERLUKAN: Sila daftar dan log masuk dahulu.');
     var school = findSchool_(ss, kod);
     if (!school && DEMO_KODS[kod]) {
       // v16 — Kod contoh tidak didaftar (tiada PIN). Baca terus tab sekolah
@@ -205,6 +322,8 @@ function doGet(e) {
         school = demoSchoolFromParts_(parts0, kod);
       }
     }
+    // v18 — guru hanya boleh baca sekolah sendiri (kod contoh boleh dibaca semua pengguna log masuk).
+    if (school && user.peranan !== 'master' && normKod_(user.kod) !== kod && !DEMO_KODS[kod]) throw new Error('Kod sekolah tidak sepadan dengan akaun anda (' + (user.kod || '—') + ').');
     if (!school) {
       // v16 — DEMO_TIADA sudah ditetapkan di atas; jangan timpa dengan
       // NOT_REGISTERED (app membezakan mesej "belum di-seed" dari "belum daftar").
@@ -222,7 +341,9 @@ function doGet(e) {
               updated: new Date().toISOString() };
     }
   } catch (err) {
-    out = { ok: false, error: String(err && err.message || err) };
+    var m = String(err && err.message || err);
+    if (m.indexOf('LOGIN_DIPERLUKAN:') === 0) out = { ok: false, code: 'LOGIN_DIPERLUKAN', error: m.slice(16).trim() };
+    else out = { ok: false, error: m };
   }
   var json = JSON.stringify(out);
   var cb = e && e.parameter && e.parameter.callback;
@@ -251,6 +372,18 @@ function doPost(e) {
   var out;
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    var action = String(body.action || '');
+    // v18 — Daftar / log masuk: tanpa token (tindakan ini yang MENCIPTA sesi).
+    if (action === 'daftarPengguna' || action === 'logMasuk' || action === 'logMasukMaster') {
+      var ssAuth = SpreadsheetApp.openById(SPREADSHEET_ID);
+      var lockA = LockService.getScriptLock(); lockA.waitLock(30000);
+      try {
+        if (action === 'daftarPengguna') out = daftarPengguna_(ssAuth, body);
+        else if (action === 'logMasuk') out = logMasuk_(ssAuth, body);
+        else out = logMasukMaster_(ssAuth, body);
+      } finally { lockA.releaseLock(); }
+      return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+    }
     var kod = normKod_(body.kod);
     if (!validKod_(kod)) throw new Error('Kod sekolah tidak sah (cth ABC1234).');
     // v16 — Kod contoh kini dalam Sheet. Tulis ke kod contoh hanya dengan kata
@@ -260,12 +393,19 @@ function doPost(e) {
     var keyAwal = String(body.key || '');
     if (DEMO_KODS[kod] && keyAwal !== ADMIN_KEY) throw new Error('Kod contoh ' + kod + ' hanya boleh ditulis dengan kata laluan admin (seed contoh).');
     var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+    // v18 — semua tulis perlukan sesi log masuk yang sah; guru hanya ke sekolah sendiri.
+    var user = semakToken_(ss, body.emel, body.token);
+    if (!user) throw new Error('LOGIN_DIPERLUKAN: Sila daftar dan log masuk dahulu.');
+    if (user.peranan !== 'master' && normKod_(user.kod) !== kod) throw new Error('Kod sekolah tidak sepadan dengan akaun anda (' + (user.kod || '—') + ').');
+    // v18 — tulis ke kod contoh hanya Master Admin (selain kata laluan admin).
+    if (DEMO_KODS[kod] && user.peranan !== 'master') throw new Error('Kod contoh hanya boleh ditulis oleh Master Admin.');
     var school = findSchool_(ss, kod);
     var key = String(body.key || '');
     var isAdmin = key === ADMIN_KEY;
     var isSchoolPin = !!school && !!school.pin && key === school.pin;
-    // Daftar sekolah baharu hanya dengan kata laluan admin.
+    // Daftar sekolah baharu hanya Master Admin (log masuk master) + kata laluan admin.
     if (body.action === 'register') {
+      if (user.peranan !== 'master') throw new Error('Daftar sekolah baharu hanya untuk Master Admin.');
       if (!isAdmin) throw new Error('Pendaftaran sekolah baharu perlukan kata laluan admin.');
       if (DEMO_KODS[kod]) throw new Error('Kod contoh ' + kod + ' tidak boleh didaftar — ia jadual contoh dalam Google Sheet, bukan sekolah berdaftar.');
       if (school) throw new Error('Kod sekolah ' + kod + ' sudah berdaftar.');
@@ -315,6 +455,7 @@ function doPost(e) {
       } else if (body.action === 'migrate') {
         // Sekali sahaja: salin semua tab mentah gaya v11/v12 ke dalam tab sekolah ini.
         if (DEMO_KODS[kod]) throw new Error('Migrasi tidak boleh digunakan pada kod contoh — seed dengan fail contoh.');
+        if (user.peranan !== 'master') throw new Error('Migrasi hanya untuk Master Admin.');
         if (!isAdmin) throw new Error('Migrasi perlukan kata laluan admin.');
         var names = [];
         ss.getSheets().forEach(function (sh) {
@@ -332,7 +473,11 @@ function doPost(e) {
         out = { ok: true, bahagian: names };
       } else throw new Error('Arahan tidak dikenali: ' + body.action);
     } finally { lock.releaseLock(); }
-  } catch (err) { out = { ok: false, error: String(err && err.message || err) }; }
+  } catch (err) {
+    var m = String(err && err.message || err);
+    if (m.indexOf('LOGIN_DIPERLUKAN:') === 0) out = { ok: false, code: 'LOGIN_DIPERLUKAN', error: m.slice(16).trim() };
+    else out = { ok: false, error: m };
+  }
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
 

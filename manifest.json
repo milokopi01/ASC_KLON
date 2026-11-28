@@ -1,7 +1,7 @@
 {
   "name": "Digital Timetable",
   "short_name": "Timetable",
-  "description": "Penjana jadual waktu guru, kelas dan bilik secara automatik, dengan sistem Relief guru tidak hadir. Satu Google Sheet untuk banyak sekolah (kod sekolah) — satu URL Apps Script tetap untuk semua pengguna. Jadual contoh dari Google Sheet: Rendah ABC1234, Menengah CBA1234. Lajur REHAT dalam grid.",
+  "description": "Penjana jadual waktu guru, kelas dan bilik secara automatik, dengan sistem Relief guru tidak hadir. Daftar & log masuk dahulu (akaun dalam Google Sheet); Master Admin kata laluan sahaja. Satu Google Sheet untuk banyak sekolah (kod sekolah) — satu URL Apps Script tetap. Jadual contoh: Rendah ABC1234, Menengah CBA1234. Lajur REHAT dalam grid.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

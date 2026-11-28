@@ -547,6 +547,16 @@ function blank() {
 // kata laluan admin (pemilik Sheet) ATAU PIN sekolah — backend terima kedua-duanya.
 const schoolPin = () => { try { return localStorage.getItem('dt-school-pin') || ''; } catch (e) { return ''; } };
 const setSchoolPin = v => { try { localStorage.setItem('dt-school-pin', v); } catch (e) {} };
+// v18 — Sesi log masuk (disimpan tempatan; disahkan server setiap panggilan).
+const SES_KEY = 'dt-session';
+const getSession = () => { try { return JSON.parse(localStorage.getItem(SES_KEY) || 'null'); } catch (e) { return null; } };
+const setSession = v => { try { if (v) localStorage.setItem(SES_KEY, JSON.stringify(v)); else localStorage.removeItem(SES_KEY); } catch (e) {} };
+const isMaster = () => { const s = getSession(); return !!(s && s.peranan === 'master'); };
+const sesiKod = () => { const s = getSession(); return s ? (s.kod || '') : ''; };
+const authParams = () => { const s = getSession(); return s ? ('&emel=' + encodeURIComponent(s.emel || '') + '&token=' + encodeURIComponent(s.token || '')) : ''; };
+const authBody = () => { const s = getSession(); return s ? { emel: s.emel || '', token: s.token || '' } : {}; };
+// Server kata sesi tamat / belum log masuk: buang sesi, hantar ke skrin auth.
+function perluLogin(j) { if (j && !j.ok && j.code === 'LOGIN_DIPERLUKAN') { setSession(null); toast('Sesi anda tamat — sila log masuk semula.'); go('auth'); return true; } return false; }
 // v17 — SATU URL Apps Script tetap untuk semua kod sekolah. Fungsi ini dikekalkan
 // supaya semua tempat yang memanggilnya tidak perlu diubah.
 function sheetUrlFor(kod) { return DEFAULT_API; }
@@ -569,13 +579,15 @@ const demoBanner = () => demoMode ? `<div class="card" style="border:2px solid #
 async function bukaContoh(kod) {
   kod = normKod(kod);
   if (!isDemoKod(kod)) return toast('Kod contoh tidak dijumpai.');
+  if (!getSession()) { toast('Sila daftar dan log masuk dahulu.'); go('auth'); return; }
   const url = sheetUrlFor(kod).trim();
   if (!/script\.google\.com\/macros\//.test(url)) return toast('Apps Script tidak dapat dihubungi — semak sambungan internet.');
   mulaDemo();
   try {
-    const r = await fetch(url + (url.includes('?') ? '&' : '?') + 'kod=' + encodeURIComponent(kod) + '&_=' + Date.now(), { cache: 'no-store', redirect: 'follow' });
+    const r = await fetch(url + (url.includes('?') ? '&' : '?') + 'kod=' + encodeURIComponent(kod) + authParams() + '&_=' + Date.now(), { cache: 'no-store', redirect: 'follow' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
+    if (perluLogin(j)) { tamatDemo(); return; }
     if (!j.ok) throw new Error(j.code === 'DEMO_TIADA'
       ? 'Jadual contoh ' + kod + ' belum ada dalam Google Sheet. Seed dahulu: buka jadual sekolah sendiri > Google Sheet > Muat naik Excel contoh (' + kod + ') dengan kata laluan admin.'
       : (j.error || 'Apps Script ralat'));
@@ -659,8 +671,8 @@ async function pushToSheet(manual) {
   try {
     const json = JSON.stringify(DB), chunks = []; for (let i = 0; i < json.length; i += 40000) chunks.push(json.slice(i, i + 40000));
     // v13 — simpan keadaan penuh ke bahagian _APP_STATE dalam tab sekolah ini sahaja.
-    const r = await fetch(sheetUrlFor(DB.settings.kodSekolah).trim(), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'saveState', kod: DB.settings.kodSekolah, key: schoolPin() || adminKey(), chunks, readable: readableRows(), at: new Date().toISOString() }), redirect: 'follow' });
-    const j = await r.json(); if (!j.ok) throw new Error(/tidak dikenali/.test(j.error || '') ? 'Kod Apps Script lama. Tampal Code.gs terkini, kemudian Deploy > Manage deployments > Edit > Version: New version > Deploy.' : j.error);
+    const r = await fetch(sheetUrlFor(DB.settings.kodSekolah).trim(), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'saveState', kod: DB.settings.kodSekolah, key: schoolPin() || adminKey(), chunks, readable: readableRows(), at: new Date().toISOString(), ...authBody() }), redirect: 'follow' });
+    const j = await r.json(); if (perluLogin(j)) return; if (!j.ok) throw new Error(/tidak dikenali/.test(j.error || '') ? 'Kod Apps Script lama. Tampal Code.gs terkini, kemudian Deploy > Manage deployments > Edit > Version: New version > Deploy.' : j.error);
     const el = document.querySelector('#s_log'); if (el && el.textContent !== undefined) el.textContent = '✓ Disimpan ke Google Sheet ' + new Date().toLocaleTimeString();
   } catch (e) { const m = 'Gagal simpan ke Google Sheet: ' + (e.message || e); lg('✗ ' + m); toast(m); }
 }
@@ -714,8 +726,10 @@ const viewState = { type: 'class', id: '', lf: '', overview: false };
 let selectedUnplaced = null;
 function go(v) {
   if (generating) { toast('Tekan Berhenti sebelum meninggalkan penjana.'); return; }
+  // v18 — mesti log masuk dahulu; tanpa sesi, semua paparan dikunci ke auth.
+  if (v !== 'auth' && !getSession()) v = 'auth';
   // v13 — pintu kod sekolah: tanpa kod, semua paparan lain dikunci ke gate.
-  if (v !== 'gate' && !DB.settings.kodSekolah) v = 'gate';
+  if (v !== 'gate' && v !== 'auth' && !DB.settings.kodSekolah) v = 'gate';
   current = v;
   document.querySelectorAll('.nav').forEach(b => b.classList.toggle('on', b.dataset.v === v));
   $('#side').classList.remove('open');
@@ -723,7 +737,7 @@ function go(v) {
 }
 document.querySelectorAll('.nav').forEach(b => b.onclick = () => go(b.dataset.v));
 function render() { $('#view').innerHTML = (VIEWS[current] || VIEWS.home)(); if (AFTER[current]) AFTER[current](); }
-const head = (t, p, right = '') => `<div class="head"><div><h2>${t}</h2><p>${p}</p></div><div class="row no-print">${right}</div></div>`;
+const head = (t, p, right = '') => { const s = getSession(); const chip = s ? `<span class="muted" style="font-size:13px">👤 ${esc(s.nama || s.emel || '')}${s.peranan === 'master' ? ' · Master Admin' : ''}</span> <button class="btn sm" onclick="logKeluar()">Log keluar</button>` : ''; return `<div class="head"><div><h2>${t}</h2><p>${p}</p></div><div class="row no-print">${chip}${right}</div></div>`; };
 const nextBtn = (v, txt) => `<div class="row no-print" style="justify-content:flex-end"><button class="btn pri" onclick="go('${v}')">${txt} →</button></div>`;
 
 /* =========================================================
@@ -731,14 +745,45 @@ const nextBtn = (v, txt) => `<div class="row no-print" style="justify-content:fl
    ========================================================= */
 const AFTER = {};
 const VIEWS = {
+  // v18 — Daftar / log masuk. Akaun disimpan dalam Google Sheet (tab _PENGGUNA).
+  auth() {
+    return head('Daftar / Log Masuk', 'Daftar dahulu sebelum menggunakan aplikasi. Akaun anda disimpan dalam Google Sheet.') + `
+    <div class="card"><h3>🔐 Log masuk</h3>
+      <p class="muted">Guru: emel + kata laluan + kod sekolah anda.</p>
+      <div class="row"><input id="a_emel" type="email" placeholder="Emel" autocomplete="username"></div>
+      <div class="row" style="margin-top:8px"><input id="a_pass" type="password" placeholder="Kata laluan" autocomplete="current-password">
+      <input id="a_kod" placeholder="Kod sekolah (cth SKM1234)" style="text-transform:uppercase" oninput="this.value=this.value.toUpperCase()"></div>
+      <div class="row" style="margin-top:10px"><button class="btn pri" onclick="logMasuk()">Log masuk</button></div>
+      <p class="muted" id="a_log"></p>
+    </div>
+    <div class="card"><h3>🆕 Daftar akaun baharu</h3>
+      <p class="muted">Nama, emel, kata laluan (sekurang-kurangnya 6 aksara) dan kod sekolah anda. Kod sekolah mesti sudah didaftar — atau kod contoh ABC1234 / CBA1234.</p>
+      <div class="row"><input id="r_nama" placeholder="Nama penuh"></div>
+      <div class="row" style="margin-top:8px"><input id="r_emel" type="email" placeholder="Emel"></div>
+      <div class="row" style="margin-top:8px"><input id="r_pass" type="password" placeholder="Kata laluan (min 6 aksara)" autocomplete="new-password">
+      <input id="r_kod" placeholder="Kod sekolah" style="text-transform:uppercase" oninput="this.value=this.value.toUpperCase()"></div>
+      <div class="row" style="margin-top:10px"><button class="btn pri" onclick="daftarPengguna()">Daftar akaun</button></div>
+      <p class="muted" id="r_log"></p>
+    </div>
+    <div class="card" style="border:2px solid #1d4ed8"><h3>👑 Master Admin</h3>
+      <p class="muted">Master Admin hanya perlu kata laluan — boleh buka mana-mana sekolah, daftar sekolah baharu dan seed jadual contoh.</p>
+      <div class="row"><input id="m_pass" type="password" placeholder="Kata laluan Master Admin" autocomplete="current-password">
+      <button class="btn pri" onclick="logMasukMaster()">Log masuk Master Admin</button></div>
+      <p class="muted" id="m_log"></p>
+    </div>`;
+  },
   // v13 — Pintu kod sekolah. Satu Google Sheet dikongsi banyak sekolah;
   // kod sekolah ialah kunci yang menentukan sekolah mana dibuka.
   gate() {
     const S = DB.settings;
+    const ses = getSession();
+    const master = !!(ses && ses.peranan === 'master');
+    const kodGate = master ? S.kodSekolah : (ses ? (ses.kod || '') : '');
     return head('Kod Sekolah', 'Satu Google Sheet, banyak sekolah — masukkan kod sekolah untuk membuka jadual sekolah anda sahaja.') + `
     <div class="card"><h3>🏫 Buka jadual sekolah</h3>
+      <p class="muted">👤 ${esc(ses ? (ses.nama || ses.emel || '') : '')}${master ? ' · <b>Master Admin</b> — boleh buka mana-mana sekolah.' : ' · Kod sekolah anda: <b>' + esc(ses ? (ses.kod || '') : '') + '</b>'}</p>
       <p class="muted">Kod sekolah (cth <b>ABC1234</b>) — sama seperti dalam tab <b>Sekolah</b> fail Excel. Kod disimpan dalam peranti ini sahaja.</p>
-      <div class="row"><input id="gateKod" placeholder="ABC1234" style="text-transform:uppercase" value="${esc(S.kodSekolah)}" oninput="this.value=this.value.toUpperCase()">
+      <div class="row"><input id="gateKod" placeholder="ABC1234" style="text-transform:uppercase" value="${esc(kodGate)}" ${master ? '' : 'disabled'} oninput="this.value=this.value.toUpperCase()">
       <button class="btn pri" onclick="bukaSekolah()">Buka jadual sekolah</button></div>
       <p class="muted" id="gateLog"></p>
       <div class="row" style="margin-top:14px"><button class="btn" onclick="$('#gateXlsxIn').click()">📂 Atau muat naik fail Excel sekolah (tempatan)</button><input type="file" id="gateXlsxIn" accept=".xlsx,.xls" style="display:none"></div>
@@ -749,7 +794,7 @@ const VIEWS = {
       <div class="row"><button class="btn pri" onclick="bukaContoh('ABC1234')">🏫 Contoh Sekolah Rendah — ABC1234</button>
       <button class="btn pri" onclick="bukaContoh('CBA1234')">🏫 Contoh Sekolah Menengah — CBA1234</button></div>
     </div>
-    <div class="card"><h3>🆕 Daftar sekolah baharu</h3>
+    ${master ? `<div class="card"><h3>🆕 Daftar sekolah baharu</h3>
       <p class="muted">Sekali sahaja setiap sekolah. Perlukan <b>kata laluan admin</b> (pemilik Google Sheet). Selepas daftar, guru sekolah guna <b>PIN sekolah</b> sahaja untuk menulis.</p>
       <div class="row"><input id="regKod" placeholder="Kod sekolah (cth SKM1234)" style="text-transform:uppercase" oninput="this.value=this.value.toUpperCase()">
       <input id="regNama" placeholder="Nama sekolah"></div>
@@ -758,7 +803,7 @@ const VIEWS = {
       <input id="regKey" type="password" placeholder="Kata laluan admin" autocomplete="off"></div>
       <div class="row" style="margin-top:10px"><button class="btn" onclick="daftarSekolah()">Daftar sekolah</button></div>
       <p class="muted" id="regLog"></p>
-    </div>`;
+    </div>` : ''}`;
   },
   home() {
     const totalUnits = sumPeriods(DB.lessons);
@@ -2293,9 +2338,10 @@ async function syncSheet(manual) {
   syncing = true; const btn = manual ? $('#g_btn') : null; if (btn) { btn.disabled = true; btn.textContent = '⏳ Memuatkan...'; }
   try {
     log('⏳ Menghubungi Apps Script (' + S.kodSekolah + ') ...'); if (bar) bar.style.width = '30%';
-    const r = await fetch(apiUrl + (apiUrl.includes('?') ? '&' : '?') + 'kod=' + encodeURIComponent(S.kodSekolah) + '&_=' + Date.now(), { cache: 'no-store', redirect: 'follow' });
+    const r = await fetch(apiUrl + (apiUrl.includes('?') ? '&' : '?') + 'kod=' + encodeURIComponent(S.kodSekolah) + authParams() + '&_=' + Date.now(), { cache: 'no-store', redirect: 'follow' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
+    if (perluLogin(j)) return;
     if (!j.ok) {
       if (j.code === 'NOT_REGISTERED') {
         log('✖ ' + j.error);
@@ -2390,12 +2436,14 @@ async function sheetPost(body, keyOverride) {
   if (!/script\.google\.com\/macros\//.test(url)) throw new Error('Perlukan URL Apps Script (/exec), bukan pautan Google Sheet biasa.');
   const key = keyOverride || $('#g_key')?.value || schoolPin() || adminKey();
   if (!key) throw new Error('Sila isi kata laluan admin atau PIN sekolah.');
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, kod, key }), redirect: 'follow' });
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, kod, key, ...authBody() }), redirect: 'follow' });
   let j; try { j = await r.json(); } catch (e) { throw new Error('Jawapan Apps Script tidak sah. Pastikan Code.gs terkini sudah di-Deploy (New version).'); }
+  if (perluLogin(j)) throw new Error('Sesi tamat — sila log masuk semula.');
   if (!j.ok) throw new Error(j.error || 'Gagal.'); return j;
 }
 // v13 — Daftar sekolah baharu (sekali sahaja; perlukan kata laluan admin).
 async function daftarSekolah() {
+  if (!isMaster()) { const l = $('#regLog'); if (l) l.textContent = '✖ Daftar sekolah baharu hanya untuk Master Admin.'; return; }
   tamatDemo();
   const kod = normKod($('#regKod').value);
   const nama = $('#regNama').value.trim();
@@ -2415,12 +2463,57 @@ async function daftarSekolah() {
   } catch (e) { if (logEl) logEl.textContent = '✖ ' + e.message; }
 }
 async function bukaSekolah() {
-  const kod = normKod($('#gateKod').value);
+  // v18 — guru hanya boleh buka kod sekolah akaun sendiri; master bebas taip kod.
+  const kod = isMaster() ? normKod($('#gateKod').value) : sesiKod();
   if (!kod) return toast('Masukkan kod sekolah (cth ABC1234).');
   if (isDemoKod(kod)) return bukaContoh(kod);
   tamatDemo();
   DB.settings.kodSekolah = kod; save();
   await syncSheet(true);
+}
+// v18 — Daftar / log masuk. Akaun disimpan dalam Google Sheet (tab _PENGGUNA).
+async function authPost(body) {
+  const r = await fetch(DEFAULT_API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow' });
+  const j = await r.json(); if (!j.ok) throw new Error(j.error || 'Gagal.'); return j;
+}
+function selepasAuth(j) {
+  setSession({ nama: j.nama, emel: j.emel, kod: j.kod || '', peranan: j.peranan, token: j.token });
+  try { localStorage.removeItem(KEY); localStorage.removeItem('dt-school-pin'); } catch (e) {}
+  DB = blank(); demoMode = false; demoBackup = null;
+}
+async function daftarPengguna() {
+  const nama = $('#r_nama').value.trim(), emel = $('#r_emel').value.trim(), pass = $('#r_pass').value, kod = normKod($('#r_kod').value);
+  const logEl = $('#r_log');
+  if (!nama || !emel || pass.length < 6 || !kod) { if (logEl) logEl.textContent = '✖ Lengkapkan semua medan — kata laluan sekurang-kurangnya 6 aksara.'; return; }
+  try { if (logEl) logEl.textContent = '⏳ Mendaftarkan akaun ...';
+    const j = await authPost({ action: 'daftarPengguna', nama, emel, password: pass, kod });
+    selepasAuth(j); toast('Selamat datang, ' + j.nama + '.'); go('gate');
+  } catch (e) { if (logEl) logEl.textContent = '✖ ' + e.message; }
+}
+async function logMasuk() {
+  const emel = $('#a_emel').value.trim(), pass = $('#a_pass').value, kod = normKod($('#a_kod').value);
+  const logEl = $('#a_log');
+  if (!emel || !pass || !kod) { if (logEl) logEl.textContent = '✖ Lengkapkan emel, kata laluan dan kod sekolah.'; return; }
+  try { if (logEl) logEl.textContent = '⏳ Log masuk ...';
+    const j = await authPost({ action: 'logMasuk', emel, password: pass, kod });
+    selepasAuth(j); toast('Selamat datang kembali, ' + j.nama + '.'); go('gate');
+  } catch (e) { if (logEl) logEl.textContent = '✖ ' + e.message; }
+}
+async function logMasukMaster() {
+  const pass = $('#m_pass').value;
+  const logEl = $('#m_log');
+  if (!pass) { if (logEl) logEl.textContent = '✖ Masukkan kata laluan Master Admin.'; return; }
+  try { if (logEl) logEl.textContent = '⏳ Log masuk Master Admin ...';
+    const j = await authPost({ action: 'logMasukMaster', password: pass });
+    selepasAuth(j); toast('Selamat datang, Master Admin.'); go('gate');
+  } catch (e) { if (logEl) logEl.textContent = '✖ ' + e.message; }
+}
+function logKeluar() {
+  if (!confirm('Log keluar? Data jadual dalam peranti ini akan dipadam.')) return;
+  setSession(null);
+  try { localStorage.removeItem(KEY); localStorage.removeItem('dt-school-pin'); } catch (e) {}
+  DB = blank(); demoMode = false; demoBackup = null;
+  go('auth');
 }
 function tukarSekolah() {
   if (!confirm(demoMode ? 'Keluar dari jadual contoh? Perubahan anda dalam contoh ini akan hilang.' : 'Tukar sekolah? Jadual sekolah ini kekal tersimpan dalam peranti ini.')) return;
@@ -2433,6 +2526,7 @@ async function migrasiSekolah() {
   const log = m => { const el = $('#s_log'); if (el) el.textContent = m; };
   if (!DB.settings.kodSekolah) return log('✖ Buka jadual sekolah dahulu.');
   if (demoMode) return log('✖ Mod contoh — migrasi tidak tersedia dalam jadual contoh.');
+  if (!isMaster()) return log('✖ Migrasi hanya untuk Master Admin.');
   if (!confirm('Salin SEMUA tab lama (gaya v11/v12) dalam Google Sheet ini ke dalam tab sekolah ' + DB.settings.kodSekolah + '? Tab lama TIDAK dipadam.')) return;
   try { log('⏳ Memigrasi tab lama ...'); const j = await sheetPost({ action: 'migrate' }); log('✓ ' + j.bahagian.length + ' tab lama disalin: ' + j.bahagian.join(', ')); toast('Migrasi selesai — tekan Muat & bina jadual.'); }
   catch (e) { log('✖ ' + e.message); }
@@ -2448,8 +2542,8 @@ async function downloadSheetXlsx() {
   try {
     log('⏳ Memuat turun data ' + kod + ' dari Google Sheet ...');
     if (!window.XLSX) await loadScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
-    const r = await fetch(url + (url.includes('?') ? '&' : '?') + 'kod=' + encodeURIComponent(kod) + '&fail=1&_=' + Date.now(), { cache: 'no-store', redirect: 'follow' });
-    const j = await r.json(); if (!j.ok) throw new Error(j.error || 'Apps Script ralat');
+    const r = await fetch(url + (url.includes('?') ? '&' : '?') + 'kod=' + encodeURIComponent(kod) + '&fail=1' + authParams() + '&_=' + Date.now(), { cache: 'no-store', redirect: 'follow' });
+    const j = await r.json(); if (perluLogin(j)) return; if (!j.ok) throw new Error(j.error || 'Apps Script ralat');
     const wb = XLSX.utils.book_new();
     Object.keys(j.tabs).forEach(n => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(j.tabs[n].length ? j.tabs[n] : [['']]), n.slice(0, 31)));
     if (!wb.SheetNames.length) throw new Error('Google Sheet kosong untuk sekolah ini.');
@@ -2520,6 +2614,9 @@ async function uploadXlsxToSheet(file) {
     const dbLama = DB;
     try {
       const res = buildFromTabs(tabs, blog);
+      // v18 — guru hanya boleh import fail sekolah sendiri (atau fail contoh).
+      const kodFailU = res.d.settings.kodSekolah;
+      if (!isMaster() && kodFailU && !isDemoKod(kodFailU) && kodFailU !== sesiKod()) throw new Error('Fail ini untuk sekolah ' + kodFailU + ' — akaun anda hanya untuk ' + (sesiKod() || '—') + '.');
       const autoLama = DB.settings.autoSync, extraLama = DB.settings.extraTabs;
       if (isDemoKod(upKod)) {
         // v16 — Seed contoh: import bersih dari fail sahaja. Data sekolah yang
@@ -2546,6 +2643,9 @@ async function importXlsxFile(file) {
     const tabs = await readXlsxTabs(file);
     log('• ' + Object.keys(tabs).length + ' tab dibaca');
     const res = buildFromTabs(tabs, log);
+    // v18 — guru hanya boleh import fail sekolah sendiri (atau fail contoh).
+    const kodFailI = res.d.settings.kodSekolah;
+    if (!isMaster() && kodFailI && !isDemoKod(kodFailI) && kodFailI !== sesiKod()) throw new Error('Fail ini untuk sekolah ' + kodFailI + ' — akaun anda hanya untuk ' + (sesiKod() || '—') + '.');
     res.d.settings.autoSync = DB.settings.autoSync; res.d.settings.extraTabs = DB.settings.extraTabs;
     applyImport(res, log);
     setTimeout(() => go('view'), 900);
@@ -3358,7 +3458,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   // kosongkan supaya pintu kod ditunjukkan dan contoh dibuka segar.
   if (isDemoKod(DB.settings.kodSekolah)) { DB.settings.kodSekolah = ''; DB.settings.namaSekolah = ''; DB.settings.jenisSekolah = ''; save(); }
   go(DB.cards.length ? 'view' : 'home');
-  if (DB.settings.autoSync && navigator.onLine) syncSheet(false);
+  if (getSession() && DB.settings.autoSync && navigator.onLine) syncSheet(false);
 })();
 </script>
 
