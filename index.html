@@ -422,7 +422,7 @@ const VIEWS = {
       <button class="btn pri" onclick="$('#sheetXlsxIn').click()">⬆ Muat naik Excel baharu ke Google Sheet</button><input type="file" id="sheetXlsxIn" accept=".xlsx,.xls" style="display:none">
       <button class="btn pri" onclick="pushToSheet(true)">💾 Simpan jadual ke Google Sheet sekarang</button>
       <button class="btn" onclick="downloadSheetXlsx()">⬇ Muat turun data Google Sheet (.xlsx)</button></div>
-      <div id="s_log" class="muted" style="margin-top:10px;font-size:13px"></div></div>
+      <div class="progress"><i id="s_bar"></i></div><div id="s_log" class="muted" style="margin-top:10px;font-size:13px"></div></div>
     <div class="card"><h3>📄 Atau muat naik fail Excel (.xlsx)</h3><p class="muted">Fail Excel yang sama dari aSc juga boleh dibuka terus tanpa Google Sheet.</p>
       <input type="file" id="xlsxIn" accept=".xlsx,.xls"><div id="x_log" class="muted" style="margin-top:10px;font-size:13px"></div></div>
     <div class="card"><h3>Tab yang dibaca</h3><p class="muted" style="font-size:13px"><b>Subjects</b>, <b>Classes</b>, <b>Classrooms</b>, <b>Teachers</b>, <b>Lessons</b> dan tab jadual setiap subjek (cth: <b>MATEMATIK.</b>, <b>BAHASA MELAYU.</b>) yang mengandungi Day / Lesson / kelas. Masa tidak hadir guru, kelas dan subjek turut diimport. Waktu yang tiada dalam tab subjek boleh dilengkapkan dengan butang <b>Jana</b>.</p></div>`;
@@ -1697,11 +1697,46 @@ async function saveImage() {
   } catch (e) { toast('Gagal simpan gambar (perlu internet kali pertama).'); }
 }
 function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Gagal memuatkan pembaca Excel (perlu internet kali pertama).')); document.head.appendChild(s); }); }
-async function readXlsxTabs(file) {
+// v11 — Punca lag #1: eksport aSc ada dimensi kembung (cth A1:IQ10000 = 250 kol x 10000 baris).
+// Kod lama panggil sheet_to_json() atas !ref penuh itu, jadi setiap tab diproses 251 kolum
+// walaupun data sebenar cuma ~6-10 kolum x ~20-50 baris (diuji: 1407ms/tab -> 0ms/tab
+// bila dipotong). Potong dahulu kepada julat sebenar (sel terakhir berisi) SEBELUM parse.
+// Had kolum 60 selaras dengan had baca backend readAllTabs_() dalam Code.gs.
+const XLSX_MAX_COLS = 60;
+const yieldUI = () => new Promise(r => setTimeout(r, 0));
+function trueSheetRange(ws) {
+  let maxR = -1, maxC = -1;
+  const cellVal = c => { const v = c && (c.v != null ? c.v : c.w); return v == null ? '' : String(v).trim(); };
+  if (Array.isArray(ws['!data'])) { // mod dense
+    ws['!data'].forEach((row, r) => { if (!row) return; row.forEach((cell, c) => { if (c > XLSX_MAX_COLS - 1) return; if (cellVal(cell) !== '') { if (r > maxR) maxR = r; if (c > maxC) maxC = c; } }); });
+  } else { // mod sparse: imbas alamat sel sebenar sahaja, bukan !ref
+    for (const k of Object.keys(ws)) {
+      if (k[0] === '!') continue;
+      const m = k.match(/^([A-Z]+)(\d+)$/); if (!m) continue;
+      if (cellVal(ws[k]) === '') continue;
+      const c = XLSX.utils.decode_col(m[1]); if (c > XLSX_MAX_COLS - 1) continue;
+      const r = parseInt(m[2], 10) - 1;
+      if (r > maxR) maxR = r; if (c > maxC) maxC = c;
+    }
+  }
+  return maxR < 0 ? null : { s: { r: 0, c: 0 }, e: { r: maxR, c: maxC } };
+}
+function sheetRowsTrimmed(ws) {
+  const range = trueSheetRange(ws);
+  if (!range) return [];
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '', blankrows: false, range });
+  return rows.map(r => { const a = r.map(c => String(c ?? '')); while (a.length && !a[a.length - 1].trim()) a.pop(); return a; }).filter(r => r.length);
+}
+async function readXlsxTabs(file, onProgress) {
   if (!window.XLSX) await loadScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
-  const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', dense: true }); const tabs = {};
-  wb.SheetNames.forEach(n => { const rows = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '', blankrows: false });
-    tabs[n] = rows.map(r => { const a = r.map(c => String(c ?? '')); while (a.length && !a[a.length - 1].trim()) a.pop(); return a; }).filter(r => r.length); });
+  // Tanpa dense:true — dengan julat dipotong, mod sparse jauh lebih pantas & tepat.
+  const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' }); const tabs = {};
+  for (let i = 0; i < wb.SheetNames.length; i++) {
+    const n = wb.SheetNames[i];
+    tabs[n] = sheetRowsTrimmed(wb.Sheets[n]);
+    if (onProgress) onProgress(i + 1, wb.SheetNames.length, n);
+    await yieldUI(); // beri peluang UI/bar kemajuan dikemas kini antara tab
+  }
   return tabs;
 }
 // Hantar arahan tulis ke Apps Script (doPost). text/plain = tiada preflight CORS.
@@ -1735,32 +1770,68 @@ async function clearSheetData() {
   try { log('⏳ Mengosongkan Google Sheet ...'); const j = await sheetPost({ action: 'clear' }); log('✓ Google Sheet dikosongkan (' + j.sheets + ' tab).'); toast('Google Sheet dikosongkan.'); }
   catch (e) { log('✖ ' + e.message); }
 }
+let uploadingSheet = false;
 async function uploadXlsxToSheet(file) {
-  const log = m => { const el = $('#s_log'); if (el) el.textContent = m; };
+  const logEl = $('#s_log'), barEl = $('#s_bar');
+  const log = m => { if (logEl) logEl.textContent = m; };
+  const setBar = p => { if (barEl) barEl.style.width = Math.max(0, Math.min(100, p)) + '%'; };
+  if (uploadingSheet) return log('⏳ Muat naik sedang berjalan — sila tunggu sehingga selesai.');
   if (!confirm('Gantikan SEMUA data Google Sheet dengan fail ' + file.name + '?')) return;
+  uploadingSheet = true; const t0 = Date.now();
   try {
-    log('⏳ Membaca ' + file.name + ' ...'); const tabs = await readXlsxTabs(file);
-    log('⏳ Menghantar ' + Object.keys(tabs).length + ' tab ke Google Sheet ...');
-    const j = await sheetPost({ action: 'replace', tabs });
-    log('✓ ' + j.sheets + ' tab dimasukkan ke Google Sheet. Memuat jadual ...'); toast('Excel dimasukkan ke Google Sheet.');
-    syncSheet(true);
-  } catch (e) { log('✖ ' + e.message); }
+    // v11 — Punca lag #2 & #3: kod lama hantar SEMUA tab dalam SATU POST gergasi
+    // (JSON.stringify berjuta sel di thread utama, tiada kemajuan, Apps Script pula
+    // mesti tulis semua sekali dalam satu execution 6 minit). Sekarang: satu tab
+    // setiap panggilan, ada bar kemajuan + anggaran masa, dan UI sempat dikemas kini.
+    log('⏳ Membaca ' + file.name + ' ...'); setBar(2);
+    const tabs = await readXlsxTabs(file, (done, total, name) => { log('⏳ Membaca ' + file.name + ' ... tab ' + done + '/' + total + ' — ' + name); setBar(Math.round(done / total * 20)); });
+    const names = Object.keys(tabs);
+    if (!names.length) throw new Error('Fail Excel kosong.');
+    const totalRows = names.reduce((a, n) => a + tabs[n].length, 0);
+    const jsonKB = Math.round(JSON.stringify(tabs).length / 1024);
+    log('⏳ ' + names.length + ' tab · ' + totalRows + ' baris sebenar · ' + jsonKB + ' KB — mula menghantar satu tab demi satu tab ...');
+    await sheetPost({ action: 'beginReplace' }); setBar(25);
+    for (let i = 0; i < names.length; i++) {
+      const n = names[i];
+      const elapsed = (Date.now() - t0) / 1000, frac = i / names.length;
+      const eta = frac > 0.05 ? Math.round(elapsed / frac * (1 - frac)) : 0;
+      log('⏳ Menghantar tab ' + (i + 1) + '/' + names.length + ' — ' + n + ' (' + tabs[n].length + ' baris)' + (eta ? ' · lebih kurang ' + eta + 's lagi' : ''));
+      setBar(Math.round(25 + frac * 65));
+      let ok = false, lastErr = null;
+      for (let attempt = 1; attempt <= 2 && !ok; attempt++) {
+        try { await sheetPost({ action: 'replaceTab', tab: n, rows: tabs[n] }); ok = true; }
+        catch (e) { lastErr = e; if (attempt < 2) await yieldUI(); }
+      }
+      if (!ok) throw new Error('Gagal pada tab "' + n + '": ' + (lastErr && lastErr.message || lastErr));
+      await yieldUI();
+    }
+    const j = await sheetPost({ action: 'finishReplace' }); setBar(95);
+    log('✓ ' + j.sheets + ' tab dimasukkan ke Google Sheet. Membina jadual daripada data yang baru dimuat naik ...');
+    toast('Excel dimasukkan ke Google Sheet.');
+    // v11 — Punca lag #4: kod lama panggil syncSheet(true) selepas upload, iaitu
+    // muat turun semula SEMUA tab dari Sheet + bina semula (kerja berganda).
+    // Bina terus daripada tab yang sudah dibaca di atas — tiada muat turun kedua.
+    const blogLines = []; const blog = m => { blogLines.push(m); if (logEl) logEl.innerHTML = blogLines.map(esc).join('<br>'); };
+    suppressPush = true;
+    try {
+      const res = buildFromTabs(tabs, blog);
+      res.d.settings.sheetUrl = DB.settings.sheetUrl; res.d.settings.autoSync = DB.settings.autoSync; res.d.settings.extraTabs = DB.settings.extraTabs;
+      applyImport(res, blog);
+    } finally { suppressPush = false; }
+    schedulePush(); // satu simpanan latar _APP_STATE selepas 3s, bukan serta-merta
+    setBar(100);
+    log('✓ Jadual siap — ' + j.sheets + ' tab · ' + totalRows + ' baris · ' + Math.round((Date.now() - t0) / 1000) + 's.');
+    setTimeout(() => go('view'), 900);
+  } catch (e) { log('✖ ' + e.message + ' — data mungkin separa diganti. Muat naik semula fail yang sama untuk lengkapkan.'); }
+  finally { uploadingSheet = false; setTimeout(() => setBar(0), 2000); }
 }
 async function importXlsxFile(file) {
   const logEl = $('#x_log'); const lines = []; const log = m => { lines.push(m); if (logEl) logEl.innerHTML = lines.map(esc).join('<br>'); };
   try {
     log('⏳ Membaca fail ' + file.name + ' ...');
-    if (!window.XLSX) await loadScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
-    const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: 'array', dense: true });
-    const tabs = {};
-    wb.SheetNames.forEach(n => {
-      const ws = wb.Sheets[n];
-      // dimension in aSc exports is inflated (A1:IQ10000) — read raw then trim
-      const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '', blankrows: false });
-      tabs[n] = rows.map(r => { const a = r.map(c => String(c ?? '')); while (a.length && !a[a.length - 1].trim()) a.pop(); return a; }).filter(r => r.length);
-    });
-    log('• ' + wb.SheetNames.length + ' tab dibaca');
+    // v11: guna readXlsxTabs() yang sama — potong dimensi kembung aSc sebelum parse.
+    const tabs = await readXlsxTabs(file);
+    log('• ' + Object.keys(tabs).length + ' tab dibaca');
     const res = buildFromTabs(tabs, log);
     res.d.settings.sheetUrl = DB.settings.sheetUrl; res.d.settings.autoSync = DB.settings.autoSync; res.d.settings.extraTabs = DB.settings.extraTabs;
     applyImport(res, log);
