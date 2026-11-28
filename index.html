@@ -194,6 +194,7 @@ table.tt td.best-slot .slot-toggle::after{content:'⭐';font-size:12px}
     <button class="nav" data-v="lessons"><span class="n">6</span>Pelajaran</button>
     <button class="nav" data-v="generate"><span class="n">7</span>Semak &amp; Jana</button>
     <button class="nav" data-v="view"><span class="n">▦</span>Jadual Waktu</button>
+    <button class="nav" data-v="relief"><span class="n">🔄</span>Relief</button>
     <div class="foot">Data disimpan dalam peranti anda.<br>Berfungsi tanpa internet.</div>
   </aside>
   <main>
@@ -207,6 +208,214 @@ table.tt td.best-slot .slot-toggle::after{content:'⭐';font-size:12px}
 <input type="file" id="fileIn" accept=".json,application/json" style="display:none">
 
 <script>
+/* =========================================================
+   ENJIN RELIEF (v13) — Sistem Relief Guru Naim (relief-engine.js).
+   Logik asal TIDAK diubah (ujian relief.test.cjs 12/12 kekal lulus).
+   Satu-satunya tambahan: alias hari Melayu ISN/SEL/RAB/KHA/JUM/AHD/SAB
+   dalam DAY_NAMES, supaya fail aSc lama (DAY = ISN...) juga boleh dibaca.
+   API: window.ReliefEngine = { dayIndex, normalizeTimetable, schoolWeek,
+   weekStart, historyCounts, weeklyCounts, coTeachers, candidates,
+   manualCandidates, sessionForClass, needsRelief, assign }
+   ========================================================= */
+(function(root){
+'use strict';
+const DAY_NAMES=[['AHAD','SUNDAY','SUN','SU','MINGGU','AHD'],['ISNIN','MONDAY','MON','MO','SENIN','ISN'],['SELASA','TUESDAY','TUES','TUE','TU','SEL'],['RABU','WEDNESDAY','WED','WE','RAB'],['KHAMIS','THURSDAY','THURS','THUR','THU','TH','KAMIS','KHA'],['JUMAAT','JUMAT','FRIDAY','FRI','FR','JUM'],['SABTU','SATURDAY','SAT','SA','SAB']];
+function dayIndex(value){
+ const name=String(value??'').replace(/\s+/g,' ').trim().replace(/\.$/,'').toUpperCase();
+ const index=DAY_NAMES.findIndex(names=>names.includes(name));
+ return index<0?null:index;
+}
+function timetableDay(days,index,fallback){
+ return days.find(day=>dayIndex(day)===index)??fallback;
+}
+function normalizeTimetable(data){
+ // Preserve Excel labels; aliases in other sheets share the same lookup key.
+ const days=[], labels=new Map();
+ const label=value=>{
+  const raw=String(value??'').replace(/\s+/g,' ').trim(), index=dayIndex(raw);
+  const key=index===null?raw.toUpperCase():index;
+  if(!labels.has(key)){labels.set(key,raw);days.push(raw);}
+  return labels.get(key);
+ };
+ (data.hari||[]).forEach(label);
+ const waktu={},free={};
+ Object.entries(data.waktu||{}).forEach(([day,periods])=>{
+  const key=label(day);waktu[key]=[...new Set([...(waktu[key]||[]),...periods])].sort((a,b)=>a-b);
+ });
+ Object.entries(data.free||{}).forEach(([key,teachers])=>{
+  const split=key.lastIndexOf('|'), day=label(key.slice(0,split)), period=key.slice(split+1);
+  const target=day+'|'+period;free[target]=[...new Set([...(free[target]||[]),...teachers])];
+ });
+ const kelas=(data.kelas||[]).map(row=>({...row,hari:label(row.hari)}));
+ return {...data,hari:days,waktu,free,kelas};
+}
+function schoolWeek(days=[],mode='auto'){
+ if(mode==='sunday') return {startDay:0,label:'Ahad–Khamis'};
+ if(mode==='monday') return {startDay:1,label:'Isnin–Jumaat'};
+ const names=days.map(dayIndex);
+ const sunday=names.includes(0), friday=names.includes(5);
+ if(sunday&&!friday) return {startDay:0,label:'Ahad–Khamis'};
+ if(friday&&!sunday) return {startDay:1,label:'Isnin–Jumaat'};
+ return null;
+}
+function weekStart(date,startDay=1){
+ const d=new Date(date+'T00:00:00Z');
+ d.setUTCDate(d.getUTCDate()-((d.getUTCDay()-startDay+7)%7));
+ return d.toISOString().slice(0,10);
+}
+// Lifetime relief history (all saved days before today), kept until the user resets it.
+function historyCounts(records,date){
+ const counts={};
+ (records||[]).filter(r=>r.tarikh<date&&String(r.tarikh).slice(0,4)===String(date).slice(0,4)&&r.pengganti).forEach(r=>counts[r.pengganti]=(counts[r.pengganti]||0)+1);
+ return counts;
+}
+function weeklyCounts(records,date,startDay=1){
+ const start=weekStart(date,startDay), counts={};
+ // Today's saved rows are replaced by the current allocation, never counted twice.
+ records.filter(r=>r.tarikh>=start&&r.tarikh<date&&r.pengganti).forEach(r=>counts[r.pengganti]=(counts[r.pengganti]||0)+1);
+ return counts;
+}
+// Precomputed lookups per context: avoids rescanning every lesson on each call (was freezing the browser).
+const PREP=new WeakMap();
+function prep(ctx){
+ let p=PREP.get(ctx); if(p) return p;
+ const {data,day}=ctx, teach=new Set(), per={};
+ data.kelas.forEach(k=>{if(k.hari===day){teach.add(k.guru+'|'+k.waktu);(per[k.guru]||=new Set()).add(k.waktu);}});
+ const loads=Object.fromEntries(data.guru.map(g=>[g.singkat,per[g.singkat]?.size||0]));
+ const free={}; (data.waktu[day]||[]).forEach(w=>free[w]=new Set(data.free[day+'|'+w]||[]));
+ p={teach,loads,max:Math.max(0,...Object.values(loads)),free,periods:new Set(data.waktu[day]||[])};
+ PREP.set(ctx,p); return p;
+}
+// Co-teachers: other teachers timetabled in the SAME class at the SAME period.
+// When one is absent, a present co-teacher is already in that classroom, so they
+// are the natural first relief pick even though they are not "free".
+function coTeachers(ctx,row){
+ const {data,day,absent=[],status={}}=ctx;
+ return data.kelas
+  .filter(k=>k.hari===day&&k.waktu===row.waktu&&k.kelas===row.kelas&&k.guru!==row.guruAsal)
+  .map(k=>k.guru)
+  .filter((g,i,a)=>a.indexOf(g)===i)
+  .filter(g=>!absent.includes(g)&&(!status[g]?.reason||status[g].reason==='Hadir'))
+  .sort((a,b)=>a.localeCompare(b));
+}
+function candidates(ctx,row,rows,ignore=-1){
+ const {data,day,absent,frozen,emergency,status={},weekly={},history={}}=ctx;
+ // Priority: a present co-teacher of the same class/period takes the slot first.
+ const co=coTeachers(ctx,row).filter(g=>!rows.some((r,i)=>i!==ignore&&r.waktu===row.waktu&&r.pengganti===g));
+ if(co.length) return co;
+ const P=prep(ctx), periods=[...P.periods], assigned=rows.filter((r,i)=>i!==ignore&&r.pengganti);
+ const loads=P.loads, max=P.max;
+ const counts={}; assigned.forEach(r=>counts[r.pengganti]=(counts[r.pengganti]||0)+1);
+ const available=(g,w)=>P.periods.has(w)&&!!P.free[w]?.has(g)&&
+  !P.teach.has(g+'|'+w)&&
+  !(status[g]?.blocked||[]).includes(w)&&!absent.includes(g)&&(!status[g]?.reason||status[g].reason==='Hadir')&&
+  !assigned.some(r=>r.waktu===w&&r.pengganti===g);
+ const base=data.guru.map(g=>g.singkat).filter(g=>!absent.includes(g)&&(!status[g]?.reason||status[g].reason==='Hadir')&&loads[g]<max);
+ // Never stack a relief onto an already packed stretch: the run of consecutive busy
+ // periods (own lessons + reliefs) including this slot must stay within the limit.
+ // Limit 2: after 2 back-to-back periods the teacher must rest before any relief.
+ const maxRun=ctx.maxConsecutive||2;
+ const busy=(g,w)=>P.teach.has(g+'|'+w)||assigned.some(r=>r.waktu===w&&r.pengganti===g);
+ const runOk=g=>{let n=1;for(let w=row.waktu-1;busy(g,w);w--)n++;for(let w=row.waktu+1;busy(g,w);w++)n++;return n<=maxRun;};
+ // AUTO only: a teacher with no own class today takes at most 2 reliefs (manual has no cap).
+ const capOk=g=>!(loads[g]===0&&(counts[g]||0)>=(ctx.maxIdleRelief||2));
+ const qualified=base.filter(g=>capOk(g)&&available(g,row.waktu)&&runOk(g)&&!(ctx.clash&&ctx.clash(g,row,rows,ignore))&&(loads[g]===0||available(g,row.waktu-1)||available(g,row.waktu+1)));
+ const rank=g=>available(g,row.waktu-1)&&available(g,row.waktu+1)?0:available(g,row.waktu+1)?1:2;
+ // Fair share by total burden today: own lessons + reliefs already given. A light-timetable
+ // teacher may take several reliefs before a packed teacher takes even one.
+ // Balance across the whole year: reliefs already taken this year + today's reliefs,
+ // plus half a point per own lesson today, so a teacher with no classes today takes
+ // several reliefs before a busy teacher takes one, but nobody gets far ahead for the year.
+ // Today first: own lessons + reliefs already given today. Year history only breaks ties.
+ const today=g=>(counts[g]||0)+loads[g];
+ const burden=g=>today(g)*1000+(history[g]||0);
+ // Guarantee: a teacher with no own class today who has no relief yet today goes first (at least 1 relief card).
+ const idle=g=>loads[g]===0&&!(counts[g]>0)?0:1;
+ // Soft rule: a relief must not touch another busy period (own lesson or relief); used only when no rested teacher fits.
+ // Rest = the period right before AND right after this slot is free (no own lesson, no relief).
+ const twin=g=>busy(g,row.waktu-1)||busy(g,row.waktu+1)?1:0;
+ // Soft rule: avoid a 3rd relief in one day; only when nobody else fits.
+ const over=g=>(counts[g]||0)>=(ctx.softDailyRelief||2)?1:0;
+ const sort=list=>list.sort((a,b)=>over(a)-over(b)||twin(a)-twin(b)||idle(a)-idle(b)||burden(a)-burden(b)||loads[a]-loads[b]||rank(a)-rank(b)||(weekly[a]||0)-(weekly[b]||0)||a.localeCompare(b));
+ // A frozen teacher is never a normal candidate. Emergency still obeys every hard filter.
+ const normal=qualified.filter(g=>!frozen.includes(g));
+ if(normal.length) return sort(normal);
+ return emergency?sort(qualified.filter(g=>frozen.includes(g))):[];
+}
+function manualCandidates(ctx,row,rows,ignore=-1){
+ const {data,day,absent=[],status={}}=ctx;
+ // Co-teachers teach this very period, so they fail the "not teaching" filter
+ // below; list them first so the teacher can hand the slot back if declined.
+ const co=coTeachers(ctx,row).filter(g=>!rows.some((r,i)=>i!==ignore&&r.waktu===row.waktu&&r.pengganti===g));
+ // Manual mode: admin bebas memilih mana-mana guru, tiada had relief.
+ const rest=data.guru.map(g=>g.singkat).filter(g=>
+  !co.includes(g)&&
+  (data.waktu[day]||[]).includes(row.waktu)&&
+  // Manual only: teachers off the free list (tidak bertugas) may be placed by hand, never by the auto engine.
+  !data.kelas.some(k=>k.hari===day&&k.waktu===row.waktu&&k.guru===g)&&
+  !absent.includes(g)&&(!status[g]?.reason||status[g].reason==='Hadir')&&
+  !(status[g]?.blocked||[]).includes(row.waktu)&&
+  !rows.some((r,i)=>i!==ignore&&r.waktu===row.waktu&&r.pengganti===g)&&
+  !(ctx.clash&&ctx.clash(g,row,rows,ignore))
+ ).sort((a,b)=>a.localeCompare(b));
+ return co.concat(rest);
+}
+function sessionForClass(sessions,kelas){
+ const k=String(kelas||'').split(',')[0].trim().toUpperCase();
+ let best, length=0;
+ for(const session of sessions){
+  for(const prefix of String(session.kelas||'').split(',').map(s=>s.trim().toUpperCase()).filter(Boolean)){
+   if(k.startsWith(prefix)&&prefix.length>length){best=session;length=prefix.length;}
+  }
+ }
+ return best||sessions.find(s=>!String(s.kelas||'').trim())||sessions[0];
+}
+function needsRelief(lesson,day,absent,status={}){
+ return lesson.hari===day&&absent.includes(lesson.guru)&&!(status[lesson.guru]?.ajarSendiri||[]).includes(lesson.waktu);
+}
+function assign(ctx,rows){
+ ctx={...ctx};
+ const result=rows.map(r=>({...r,pengganti:''}));
+ // Repeat to reconsider an earlier unfilled slot after all teachers reach their first relief.
+ for(let pass=0;pass<result.length;pass++){
+  let changed=false;
+  const pending=result.map((r,i)=>({r,i,n:r.pengganti?0:candidates(ctx,r,result).length})).filter(x=>!x.r.pengganti)
+   .sort((a,b)=>a.n-b.n||a.r.waktu-b.r.waktu);
+  for(const {r} of pending){const list=candidates(ctx,r,result);if(list.length){r.pengganti=list[0];changed=true;}}
+  if(!changed) break;
+ }
+ // Repair: a relief placed early may sit next to a later one. Move it to a rested teacher when one fits.
+ const touches=(r,i)=>{const P=prep(ctx),g=r.pengganti;const b=w=>P.teach.has(g+'|'+w)||result.some((x,j)=>j!==i&&x.pengganti===g&&x.waktu===w);return b(r.waktu-1)||b(r.waktu+1);};
+ for(let round=0;round<3;round++){
+  let moved=false;
+  result.forEach((r,i)=>{
+   if(!r.pengganti||coTeachers(ctx,r).includes(r.pengganti)||!touches(r,i)) return;
+   const old=r.pengganti, list=candidates(ctx,r,result,i);
+   const pick=list.find(g=>{r.pengganti=g;const ok=!touches(r,i);r.pengganti=old;return ok;});
+   if(pick&&pick!==old){r.pengganti=pick;moved=true;}
+  });
+  if(!moved) break;
+ }
+ // Repair: move a 3rd+ relief to a teacher with fewer than 2 when one fits.
+ const lim=ctx.softDailyRelief||2, cnt=g=>result.filter(x=>x.pengganti===g).length;
+ for(let round=0;round<3;round++){
+  let moved=false;
+  result.forEach((r,i)=>{
+   if(!r.pengganti||coTeachers(ctx,r).includes(r.pengganti)||cnt(r.pengganti)<=lim) return;
+   const pick=candidates(ctx,r,result,i).find(g=>g!==r.pengganti&&cnt(g)<lim);
+   if(pick){r.pengganti=pick;moved=true;}
+  });
+  if(!moved) break;
+ }
+ return result;
+}
+const api={historyCounts,dayIndex,timetableDay,normalizeTimetable,schoolWeek,weekStart,weeklyCounts,coTeachers,candidates,manualCandidates,sessionForClass,needsRelief,assign};
+if(typeof module!=='undefined'&&module.exports) module.exports=api;
+else root.ReliefEngine=api;
+})(typeof globalThis!=='undefined'?globalThis:this);
+</script>
+
+<script>
 'use strict';
 /* =========================================================
    DATA MODEL
@@ -215,7 +424,7 @@ table.tt td.best-slot .slot-toggle::after{content:'⭐';font-size:12px}
    off    = { "d-p": true }  (teacher / class / subject)
    ========================================================= */
 const KEY = 'digital-timetable-data-v2';
-const DEFAULT_API = 'https://script.google.com/macros/s/AKfycbyWS2Ekr4Uca8vRhaCy4hRUEXHEqWDsk-OYP-JFKYGfKzs5v8Mb7N2eQL1fr8YSE6k4/exec';
+const DEFAULT_API = 'https://script.google.com/macros/s/AKfycbxeCZqUXj4Vqq9ExZn4yNwN8xfmtYc7CM6mzB_eDIJ281dANh6p_3oZDNhBC3mKGcSX/exec';
 const PALETTE = ['#f59e0b','#22d3ee','#34d399','#f472b6','#a3e635','#fb923c','#60a5fa','#facc15','#f87171','#2dd4bf','#c084fc','#fda4af','#93c5fd','#86efac','#fcd34d','#67e8f9','#fdba74','#bef264','#a5b4fc','#f9a8d4'];
 const ALL_DAYS = ['Ahad','Isnin','Selasa','Rabu','Khamis','Jumaat','Sabtu'];
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -235,10 +444,27 @@ function defaultTeacherFilters() {
 }
 function blank() {
   return {
-    settings: { school: '', year: String(new Date().getFullYear()), days: ['Isnin','Selasa','Rabu','Khamis','Jumaat'], periods: 10, times: defaultTimes(10), breaks: [], sheetUrl: DEFAULT_API, autoSync: true, extraTabs: '', blockOverrides: [], teacherFilters: defaultTeacherFilters() },
-    subjects: [], classes: [], rooms: [], teachers: [], lessons: [], cards: []
+    // v13 — kodSekolah/namaSekolah/jenisSekolah: kunci sekolah dalam SATU Google Sheet
+    // (tab Sekolah dalam Excel / tab _SEKOLAH di Sheet). sessions: dari tab Sesi.
+    // sheetUrlsByState: pemetaan pilihan huruf negeri -> URL Apps Script
+    // (cth {J:'https://.../exec'}); kosong = guna sheetUrl untuk semua sekolah.
+    settings: { school: '', year: String(new Date().getFullYear()), days: ['Isnin','Selasa','Rabu','Khamis','Jumaat'], periods: 10, times: defaultTimes(10), breaks: [], sheetUrl: DEFAULT_API, autoSync: true, extraTabs: '', blockOverrides: [], teacherFilters: defaultTeacherFilters(), kodSekolah: '', namaSekolah: '', jenisSekolah: '', sessions: [], sheetUrlsByState: {} },
+    subjects: [], classes: [], rooms: [], teachers: [], lessons: [], cards: [],
+    // v13 — Relief: freeze = [{guru, sebab}]; status = {tarikh: {singkatan: {reason, blocked:[], ajarSendiri:[]}}};
+    // rekod = [{tarikh, hari, waktu, kelas, subjek, guruAsal, pengganti}]; draft = {tarikh, rows} kerja hari ini.
+    relief: { freeze: [], status: {}, rekod: [], draft: null }
   };
 }
+// PIN sekolah (disimpan tempatan, seperti kata laluan admin). Tulis mesti guna
+// kata laluan admin (pemilik Sheet) ATAU PIN sekolah — backend terima kedua-duanya.
+const schoolPin = () => { try { return localStorage.getItem('dt-school-pin') || ''; } catch (e) { return ''; } };
+const setSchoolPin = v => { try { localStorage.setItem('dt-school-pin', v); } catch (e) {} };
+// URL Apps Script untuk kod sekolah ini (pecahan ikut negeri jika dipetakan).
+function sheetUrlFor(kod) {
+  const m = DB.settings.sheetUrlsByState || {};
+  return (kod && m[kod.charAt(0)]) || DB.settings.sheetUrl;
+}
+const normKod = k => String(k || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 function demo() {
   const d = blank();
   d.settings.school = 'SMK Contoh Digital'; d.settings.breaks = [4];
@@ -302,7 +528,8 @@ async function pushToSheet(manual) {
   if (manual) lg('Menyimpan ke Google Sheet…');
   try {
     const json = JSON.stringify(DB), chunks = []; for (let i = 0; i < json.length; i += 40000) chunks.push(json.slice(i, i + 40000));
-    const r = await fetch(DB.settings.sheetUrl.trim(), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'saveState', key: adminKey(), chunks, readable: readableRows(), at: new Date().toISOString() }), redirect: 'follow' });
+    // v13 — simpan keadaan penuh ke bahagian _APP_STATE dalam tab sekolah ini sahaja.
+    const r = await fetch(sheetUrlFor(DB.settings.kodSekolah).trim(), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'saveState', kod: DB.settings.kodSekolah, key: schoolPin() || adminKey(), chunks, readable: readableRows(), at: new Date().toISOString() }), redirect: 'follow' });
     const j = await r.json(); if (!j.ok) throw new Error(/tidak dikenali/.test(j.error || '') ? 'Kod Apps Script lama. Tampal Code.gs terkini, kemudian Deploy > Manage deployments > Edit > Version: New version > Deploy.' : j.error);
     const el = document.querySelector('#s_log'); if (el && el.textContent !== undefined) el.textContent = '✓ Disimpan ke Google Sheet ' + new Date().toLocaleTimeString();
   } catch (e) { const m = 'Gagal simpan ke Google Sheet: ' + (e.message || e); lg('✗ ' + m); toast(m); }
@@ -357,6 +584,8 @@ const viewState = { type: 'class', id: '', lf: '', overview: false };
 let selectedUnplaced = null;
 function go(v) {
   if (generating) { toast('Tekan Berhenti sebelum meninggalkan penjana.'); return; }
+  // v13 — pintu kod sekolah: tanpa kod, semua paparan lain dikunci ke gate.
+  if (v !== 'gate' && !DB.settings.kodSekolah) v = 'gate';
   current = v;
   document.querySelectorAll('.nav').forEach(b => b.classList.toggle('on', b.dataset.v === v));
   $('#side').classList.remove('open');
@@ -372,11 +601,36 @@ const nextBtn = (v, txt) => `<div class="row no-print" style="justify-content:fl
    ========================================================= */
 const AFTER = {};
 const VIEWS = {
+  // v13 — Pintu kod sekolah. Satu Google Sheet dikongsi banyak sekolah;
+  // kod sekolah ialah kunci yang menentukan sekolah mana dibuka.
+  gate() {
+    const S = DB.settings;
+    return head('Kod Sekolah', 'Satu Google Sheet, banyak sekolah — masukkan kod sekolah untuk membuka jadual sekolah anda sahaja.') + `
+    <div class="card"><h3>🏫 Buka jadual sekolah</h3>
+      <p class="muted">Kod sekolah (cth <b>JBA1001</b>) — sama seperti dalam tab <b>Sekolah</b> fail Excel. Kod disimpan dalam peranti ini sahaja.</p>
+      <div class="row"><input id="gateKod" placeholder="JBA1001" style="text-transform:uppercase" value="${esc(S.kodSekolah)}" oninput="this.value=this.value.toUpperCase()">
+      <button class="btn pri" onclick="bukaSekolah()">Buka jadual sekolah</button></div>
+      <p class="muted" id="gateLog"></p>
+      <div class="row" style="margin-top:14px"><button class="btn" onclick="$('#gateXlsxIn').click()">📂 Atau muat naik fail Excel sekolah (tempatan)</button><input type="file" id="gateXlsxIn" accept=".xlsx,.xls" style="display:none"></div>
+      <p class="muted">Fail Excel menetapkan kod sekolah automatik daripada tab Sekolah — tidak perlu internet.</p>
+    </div>
+    <div class="card"><h3>🆕 Daftar sekolah baharu</h3>
+      <p class="muted">Sekali sahaja setiap sekolah. Perlukan <b>kata laluan admin</b> (pemilik Google Sheet). Selepas daftar, guru sekolah guna <b>PIN sekolah</b> sahaja untuk menulis.</p>
+      <div class="row"><input id="regKod" placeholder="Kod sekolah (JBA1001)" style="text-transform:uppercase" oninput="this.value=this.value.toUpperCase()">
+      <input id="regNama" placeholder="Nama sekolah"></div>
+      <div class="row" style="margin-top:8px"><select id="regJenis"><option value="Rendah">Sekolah Rendah</option><option value="Menengah">Sekolah Menengah</option></select>
+      <input id="regPin" placeholder="PIN sekolah (4-8 digit)" inputmode="numeric">
+      <input id="regKey" type="password" placeholder="Kata laluan admin" autocomplete="off"></div>
+      <div class="row" style="margin-top:10px"><button class="btn" onclick="daftarSekolah()">Daftar sekolah</button></div>
+      <p class="muted" id="regLog"></p>
+    </div>`;
+  },
   home() {
     const totalUnits = sumPeriods(DB.lessons);
     const placed = DB.cards.reduce((a, c) => a + c.len, 0);
-    return head('Selamat datang 👋', esc(DB.settings.school || 'Bina jadual waktu sekolah anda dalam beberapa langkah.')) +
+    return head('Selamat datang 👋', esc((DB.settings.namaSekolah || DB.settings.school || 'Bina jadual waktu sekolah anda dalam beberapa langkah.')) + (DB.settings.kodSekolah ? ' (' + DB.settings.kodSekolah + ')' : '')) +
     `<div class="card hero"><h3 style="font-size:22px">Jadual waktu guru — siap dari Google Sheet atau dijana automatik.</h3>
+      ${DB.settings.kodSekolah ? `<p class="muted">Sekolah: <b>${esc(DB.settings.namaSekolah || '')}</b> · Kod: <b>${esc(DB.settings.kodSekolah)}</b> · <button class="btn sm" onclick="go('relief')">🔄 Relief guru</button> <button class="btn sm" onclick="tukarSekolah()">Tukar sekolah</button></p>` : ''}
       <p class="muted">Sambung Google Sheet hasil eksport aSc TimeTables dan jadual lengkap sekolah terus terpapar. Atau bina sendiri langkah demi langkah dan tekan <b>Jana</b>.</p>
       <div class="row" style="margin-top:10px"><button class="btn pri big" onclick="go('sheet')">🔗 Sambung Google Sheet</button>${placed ? `<button class="btn big" onclick="go('view')">▦ Lihat jadual</button>` : ''}</div>
       <div class="steps">
@@ -401,31 +655,39 @@ const VIEWS = {
 
   sheet() {
     const S = DB.settings;
+    const stateText = Object.entries(S.sheetUrlsByState || {}).map(([k, v]) => k + '=' + v).join('\n');
     return head('Google Sheet / Excel aSc', 'Masukkan data hasil eksport aSc TimeTables. Jadual lengkap sekolah akan terbina secara automatik.') +
-    `<div class="card hero"><h3>🔗 Pautan Google Sheet</h3>
-      <p class="muted">1) Muat naik fail Excel aSc ke Google Drive dan buka dengan Google Sheets.<br>2) Klik <b>Kongsi → Sesiapa yang mempunyai pautan → Pelihat</b>.<br>3) Salin pautan dan tampal di bawah.</p>
-      <label>Pautan Google Sheet ATAU URL Apps Script (/exec)</label><input id="g_url" placeholder="https://script.google.com/macros/s/.../exec atau https://docs.google.com/spreadsheets/d/..." value="${esc(S.sheetUrl)}">
+    `<div class="card hero"><h3>🏫 Sekolah semasa: ${esc(S.namaSekolah || S.school || '—')} (${esc(S.kodSekolah || '—')})</h3>
+      <p class="muted">Semua baca/tulis di halaman ini hanya untuk kod sekolah di atas. Sekolah lain dalam Google Sheet yang sama tidak terjejas. <button class="btn sm" onclick="tukarSekolah()">Tukar sekolah</button></p>
+      <h3>🔗 URL Apps Script (/exec)</h3>
+      <p class="muted">v13 membaca data melalui Apps Script sahaja (data ditapis ikut kod sekolah di server). Tampal URL /exec Code.gs v13 di bawah.</p>
+      <label>URL Apps Script (/exec)</label><input id="g_url" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(S.sheetUrl)}">
       <div style="margin-top:10px"><label style="text-transform:none;font-size:14px;color:var(--text);display:flex;gap:8px;align-items:center"><input type="checkbox" id="g_auto" ${S.autoSync ? 'checked' : ''}> Segerak automatik setiap kali aplikasi dibuka (jika ada internet)</label></div>
       <details style="margin-top:10px"><summary class="muted" style="cursor:pointer">Tetapan lanjut</summary>
         <label style="margin-top:10px">Nama tab subjek tambahan (satu setiap baris)</label>
         <textarea id="g_extra" rows="3" style="width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px;color:var(--text)" placeholder="cth: PENDIDIKAN JASMANI DAN K2942">${esc(S.extraTabs)}</textarea>
         <p class="muted" style="font-size:12px">Biasanya tidak perlu. Gunakan jika nama tab subjek dipendekkan oleh aSc dan jadual subjek itu tidak dimuatkan.</p>
+        <label style="margin-top:10px">URL Apps Script ikut negeri (pilihan — untuk pecahan satu Sheet setiap negeri)</label>
+        <textarea id="g_state" rows="3" style="width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px;color:var(--text)" placeholder="cth:&#10;J=https://script.google.com/macros/s/.../exec&#10;K=https://script.google.com/macros/s/.../exec">${esc(stateText)}</textarea>
+        <p class="muted" style="font-size:12px">Satu baris setiap negeri: huruf pertama kod sekolah = URL Sheet negeri itu (J=Johor, K=Kedah...). Kosongkan jika masih satu Sheet untuk semua sekolah.</p>
       </details>
       <div class="row" style="margin-top:14px"><button class="btn pri big" id="g_btn" onclick="syncSheet(true)">⚡ Muat & bina jadual</button>
       ${S.sheetUrl ? `<button class="btn" onclick="shareLink()">📋 Salin pautan app untuk guru</button>` : ''}</div>
       <div class="progress"><i id="g_bar"></i></div><div id="g_log" class="muted" style="margin-top:10px;font-size:13px"></div>
     </div>
-    <div class="card"><h3>🗂 Urus data Google Sheet</h3><p class="muted">Kosongkan semua data dalam Google Sheet, atau ganti dengan fail Excel aSc baharu. Perlu URL Apps Script (/exec) dan kata laluan admin (ADMIN_KEY dalam Code.gs).</p>
-      <label>Kata laluan admin</label><input id="g_key" type="password" placeholder="101010" autocomplete="off" value="${esc(adminKey())}" onchange="try{localStorage.setItem('dt-admin-key',this.value.trim())}catch(e){};schedulePush()">
-      <small class="muted">Bila kata laluan diisi, setiap perubahan dalam app disimpan automatik ke Google Sheet (tab <b>JADUAL APP</b>). Kalau tab itu tiada, tekan 💾 Simpan sekarang dan baca mesej di bawah.</small>
-      <div class="row" style="margin-top:12px"><button class="btn danger" onclick="clearSheetData()">🗑 Kosongkan semua data Google Sheet</button>
+    <div class="card"><h3>🗂 Urus data Google Sheet (sekolah ${esc(S.kodSekolah || '—')} sahaja)</h3><p class="muted">Kosongkan data sekolah ini, atau ganti dengan fail Excel baharu. Perlu URL Apps Script (/exec) dan kata laluan admin ATAU PIN sekolah.</p>
+      <div class="row"><div style="flex:1"><label>Kata laluan admin</label><input id="g_key" type="password" placeholder="101010" autocomplete="off" value="${esc(adminKey())}" onchange="try{localStorage.setItem('dt-admin-key',this.value.trim())}catch(e){};schedulePush()"></div>
+      <div style="flex:1"><label>PIN sekolah</label><input id="g_pin" type="password" placeholder="4-8 digit" autocomplete="off" value="${esc(schoolPin())}" onchange="setSchoolPin(this.value.trim())"></div></div>
+      <small class="muted">Bila kata laluan diisi, setiap perubahan dalam app disimpan automatik ke Google Sheet (keadaan penuh app). Guru sekolah guna PIN sekolah sahaja — kata laluan admin tidak perlu dikongsi.</small>
+      <div class="row" style="margin-top:12px"><button class="btn danger" onclick="clearSheetData()">🗑 Kosongkan data sekolah ini</button>
       <button class="btn pri" onclick="$('#sheetXlsxIn').click()">⬆ Muat naik Excel baharu ke Google Sheet</button><input type="file" id="sheetXlsxIn" accept=".xlsx,.xls" style="display:none">
       <button class="btn pri" onclick="pushToSheet(true)">💾 Simpan jadual ke Google Sheet sekarang</button>
-      <button class="btn" onclick="downloadSheetXlsx()">⬇ Muat turun data Google Sheet (.xlsx)</button></div>
+      <button class="btn" onclick="downloadSheetXlsx()">⬇ Muat turun data sekolah ini (.xlsx)</button>
+      <button class="btn" onclick="migrasiSekolah()">↩ Migrasi data lama (v11/v12)</button></div>
       <div class="progress"><i id="s_bar"></i></div><div id="s_log" class="muted" style="margin-top:10px;font-size:13px"></div></div>
-    <div class="card"><h3>📄 Atau muat naik fail Excel (.xlsx)</h3><p class="muted">Fail Excel yang sama dari aSc juga boleh dibuka terus tanpa Google Sheet.</p>
+    <div class="card"><h3>📄 Atau muat naik fail Excel (.xlsx)</h3><p class="muted">Fail Excel format gabungan (Jadual + Relief) juga boleh dibuka terus tanpa Google Sheet — kod sekolah dibaca dari tab Sekolah.</p>
       <input type="file" id="xlsxIn" accept=".xlsx,.xls"><div id="x_log" class="muted" style="margin-top:10px;font-size:13px"></div></div>
-    <div class="card"><h3>Tab yang dibaca</h3><p class="muted" style="font-size:13px"><b>Subjects</b>, <b>Classes</b>, <b>Classrooms</b>, <b>Teachers</b>, <b>Lessons</b> dan tab jadual setiap subjek (cth: <b>MATEMATIK.</b>, <b>BAHASA MELAYU.</b>) yang mengandungi Day / Lesson / kelas. Masa tidak hadir guru, kelas dan subjek turut diimport. Waktu yang tiada dalam tab subjek boleh dilengkapkan dengan butang <b>Jana</b>.</p></div>`;
+    <div class="card"><h3>Tab yang dibaca</h3><p class="muted" style="font-size:13px"><b>Sekolah</b> (kod + nama sekolah), <b>Subjects</b>, <b>Classes</b>, <b>Classrooms</b>, <b>Teachers</b>, <b>Lessons</b>, <b>Available teachers</b> (guru free — untuk Relief), <b>Masa</b> (masa setiap waktu + rehat automatik), <b>Sesi</b> (kumpulan kelas + masa setiap sesi), tab jadual setiap subjek (nama penuh, cth <b>Bahasa Melayu.</b>) yang mengandungi Day / Lesson / kelas, serta <b>Relief_Freeze</b> dan <b>Relief_Rekod</b>. Waktu yang tiada dalam tab subjek boleh dilengkapkan dengan butang <b>Jana</b>.</p></div>`;
   },
 
   settings() {
@@ -443,6 +705,8 @@ const VIEWS = {
     </div></div>
     <div class="row" style="margin-top:14px"><button class="btn" onclick="autoTimes()">Kira semula masa automatik</button><button class="btn pri" onclick="saveSettings()">Simpan</button></div></div>
     <div class="card"><h3>Loceng & rehat</h3><p class="muted">Ubah masa setiap waktu. Tandakan "Rehat selepas" untuk menunjukkan garis rehat dalam jadual.</p>
+    <div class="row" style="margin-bottom:12px"><button class="btn" onclick="applyKpTimes('rendah')">KP2027 Rendah (12 waktu)</button><button class="btn" onclick="applyKpTimes('menengah')">KP2027 Menengah (11 waktu)</button></div>
+    <p class="muted">Pratetap KP2027 (Pendidikan Khas, JPN Johor): hari Isnin–Jumaat, rehat selepas Waktu 4. Rendah: W4 09:00–09:15 (Pembentukan Karakter), rehat 09:15–09:45. Menengah: W4 09:00–09:30, rehat 09:30–09:50. Masa Selasa–Jumaat Menengah sebenar 15 minit lebih awal — susunan subjek dan guru tetap betul.</p>
       <table class="list"><tr><th>Waktu</th><th>Mula</th><th>Tamat</th><th>Rehat selepas</th></tr>
       ${s.times.map((t, i) => `<tr><td><b>${i + 1}</b></td><td><input type="time" class="t_s" data-i="${i}" value="${t.s}"></td><td><input type="time" class="t_e" data-i="${i}" value="${t.e}"></td><td>${i < s.periods - 1 ? `<input type="checkbox" class="t_b" data-i="${i}" ${s.breaks.includes(i) ? 'checked' : ''}>` : ''}</td></tr>`).join('')}
       </table><div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn pri" onclick="saveSettings()">Simpan</button></div></div>` + nextBtn('subjects', 'Seterusnya: Subjek');
@@ -539,10 +803,77 @@ const VIEWS = {
       ${unplaced.length ? `<div class="no-print" style="margin-top:14px"><b style="color:var(--red)">Belum disusun (${unplaced.reduce((a, u) => a + u.len, 0)} waktu)</b> <span class="muted"></span>
         <div class="unplaced">${unplaced.map(u => { const s = subj(u.l.subjectId); return `<button type="button" class="chip" draggable="true" aria-pressed="false" data-new="${u.l.id}" data-len="${u.len}" style="background:${s.color};color:${contrast(s.color)}">${esc(s.short)} · ${esc(viewState.type === 'class' ? lTeachersShort(u.l) : lClassesShort(u.l))}${viewState.overview ? ' · ' + esc(lClassesShort(u.l)) : ''}${u.len > 1 ? ' ×' + u.len : ''}</button>`; }).join('')}</div></div>` : ''}
     </div><div id="printAll" class="print-only"></div>`;
+  },
+  // v13 — Relief: guru tidak hadir -> guru ganti (enjin Relief Naim).
+  relief() {
+    const S = DB.settings;
+    if (!DB.cards.length) return head('Relief Guru', 'Belum ada jadual — muat naik fail Excel sekolah dahulu.') + '<div class="card"><p class="muted">Relief dibina daripada kad jadual semasa. Muat naik fail Excel dahulu, kemudian kembali ke sini.</p></div>';
+    const today = new Date().toISOString().slice(0, 10);
+    const dateStr = reliefDateSel || (DB.relief.draft && DB.relief.draft.tarikh) || today;
+    const data = buildReliefData();
+    const jsDay = new Date(dateStr + 'T00:00:00').getDay();
+    const dayLabel = ReliefEngine.timetableDay(data.hari, jsDay, data.hari[0]);
+    const status = (DB.relief.status && DB.relief.status[dateStr]) || {};
+    const absent = Object.keys(status).filter(g => status[g] && status[g].reason && status[g].reason !== 'Hadir');
+    const draft = DB.relief.draft && DB.relief.draft.tarikh === dateStr ? DB.relief.draft : null;
+    const ctx = reliefCtx(dateStr);
+    const chips = DB.teachers.map(t => {
+      const isAbs = absent.includes(t.short);
+      const st = status[t.short];
+      return `<div class="card" style="padding:10px;${isAbs ? 'border:2px solid #dc2626;background:#fef2f2' : ''}">
+        <b>${esc(t.name)}</b> <span class="muted">${esc(t.short)}</span><br>
+        <button class="btn ${isAbs ? 'danger' : ''}" style="margin-top:6px" onclick="reliefTandaGuru('${esc(t.short)}')">${isAbs ? '✖ Tidak hadir' : 'Tanda tidak hadir'}</button>
+        ${isAbs ? `<div style="margin-top:8px"><select onchange="reliefSebab('${esc(t.short)}',this.value)">
+          ${['Cuti', 'MC', 'Kursus', 'Bertugas luar', 'Lain-lain'].map(r => `<option ${st.reason === r ? 'selected' : ''}>${r}</option>`).join('')}
+        </select></div>
+        <div class="muted" style="margin-top:8px;font-size:12px">Ajar sendiri (tiada relief): ${[...new Set(data.kelas.filter(k => k.guru === t.short && k.hari === dayLabel).map(k => k.waktu))].sort((a, b) => a - b).map(w => `<label style="display:inline-block;margin-right:8px"><input type="checkbox" ${(st.ajarSendiri || []).includes(w) ? 'checked' : ''} onchange="reliefAjarSendiri('${esc(t.short)}',${w},this.checked)"> W${w}</label>`).join('') || '—'}</div>` : ''}
+      </div>`;
+    }).join('');
+    const draftRows = draft ? draft.rows.map((r, i) => {
+      const calon = ReliefEngine.manualCandidates(ctx, r, draft.rows, i);
+      const opts = ['<option value="">— Tiada pengganti —</option>'].concat(calon.map(g => `<option value="${esc(g)}" ${r.pengganti === g ? 'selected' : ''}>${esc(namaGuru(g))} (${esc(g)})</option>`));
+      if (r.pengganti && !calon.includes(r.pengganti)) opts.push(`<option value="${esc(r.pengganti)}" selected>${esc(namaGuru(r.pengganti))} (${esc(r.pengganti)}) — semasa</option>`);
+      return `<tr><td>W${r.waktu}</td><td>${esc(r.kelas)}</td><td>${esc(r.subjek)}</td><td>${esc(namaGuru(r.guruAsal))}</td>
+        <td><select onchange="reliefTukar(${i},this.value)">${opts.join('')}</select></td></tr>`;
+    }).join('') : '';
+    const stats = reliefStats();
+    const freezeList = (DB.relief.freeze || []).map(f => `<li>${esc(namaGuru(f.guru))} (${esc(f.guru)})${f.sebab ? ' — ' + esc(f.sebab) : ''} <button class="btn" onclick="reliefFreezeBuang('${esc(f.guru)}')">Buang</button></li>`).join('');
+    const calonFreeze = DB.teachers.filter(t => !(DB.relief.freeze || []).some(f => f.guru === t.short));
+    return head('Relief Guru', `${esc(S.namaSekolah || S.school || '')} (${esc(S.kodSekolah)}) · ${esc(dayLabel)}`, '') + `
+    <div class="card"><h3>1 · Pilih tarikh</h3>
+      <div class="row"><input type="date" id="relDate" value="${dateStr}" onchange="reliefTukarTarikh(this.value)">
+      <span class="pill">${esc(dayLabel)}</span>
+      <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="relEmergency" onchange="render()"> Benarkan guru freeze sebagai sandaran kecemasan</label></div>
+    </div>
+    <div class="card"><h3>2 · Tanda guru yang tidak hadir</h3>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px">${chips}</div>
+    </div>
+    <div class="card"><h3>3 · Susun jadual relief</h3>
+      <p class="muted">Enjin pilih pengganti mengikut peraturan: guru sekelas yang hadir dahulu, kemudian guru free; tidak lebih 2 waktu berturut-turut; guru tanpa kelas hari itu maksimum 2 relief automatik; guru paling ringan beban + paling kurang relief tahun ini didahulukan.</p>
+      <div class="row"><button class="btn pri" onclick="reliefAuto()">⚡ Susun Automatik</button>
+      ${draft ? `<button class="btn" onclick="reliefSimpan()">✔ Simpan Rekod</button>
+      <button class="btn" onclick="reliefCetak()">🖨 Cetak</button>
+      <button class="btn" onclick="reliefBuangDraf()">↺ Mula Semula</button>` : ''}
+      <span class="muted">${absent.length ? absent.length + ' guru tidak hadir' : 'Belum ada guru ditanda tidak hadir'}</span></div>
+      ${draft ? `<div style="overflow-x:auto;margin-top:12px"><table style="width:100%;border-collapse:collapse">
+        <tr><th>Waktu</th><th>Kelas</th><th>Subjek</th><th>Guru Tidak Hadir</th><th>Pengganti (tekan untuk tukar)</th></tr>${draftRows}</table></div>
+        <p class="muted">${draft.rows.filter(r => !r.pengganti).length} slot masih kosong — tukar manual atau biar kosong.</p>` : '<p class="muted" style="margin-top:10px">Tekan Susun Automatik selepas menanda guru tidak hadir.</p>'}
+    </div>
+    <div class="card"><h3>❄️ Freeze guru</h3>
+      <p class="muted">Guru freeze tidak akan diberi relief automatik (kecuali mod kecemasan).</p>
+      <div class="row"><select id="relFreezePilih">${calonFreeze.map(t => `<option value="${esc(t.short)}">${esc(t.name)} (${esc(t.short)})</option>`).join('')}</select>
+      <button class="btn" onclick="reliefFreezeTambah()">❄️ Freeze</button></div>
+      <ul>${freezeList || '<li class="muted">Tiada guru difreeze.</li>'}</ul>
+    </div>
+    <div class="card"><h3>📊 Statistik jumlah relief setiap guru (keseluruhan)</h3>
+      ${stats.length ? `<div style="overflow-x:auto"><table style="border-collapse:collapse"><tr><th>Guru</th><th>Jumlah relief</th></tr>${stats.map(([g, n]) => `<tr><td>${esc(namaGuru(g))} (${esc(g)})</td><td><b>${n}</b></td></tr>`).join('')}</table></div>` : '<p class="muted">Belum ada rekod relief.</p>'}
+      <p class="muted">Sejarah ini kekal walaupun Excel baharu dimuat naik — Susun Automatik beri relief kepada guru paling kurang dahulu.</p>
+    </div>`;
   }
 };
 AFTER.view = bindGrid;
 AFTER.home = () => { if (deferredPrompt) { const b = $('#installBtn'); if (b) b.style.display = ''; } };
+AFTER.gate = () => { const x = $('#gateXlsxIn'); if (x) x.onchange = e => { const f = e.target.files[0]; if (f) importXlsxFile(f); e.target.value = ''; }; };
 AFTER.sheet = () => { const x = $('#xlsxIn'); if (x) x.onchange = e => { const f = e.target.files[0]; if (f) importXlsxFile(f); e.target.value = ''; };
   const y = $('#sheetXlsxIn'); if (y) y.onchange = e => { const f = e.target.files[0]; if (f) uploadXlsxToSheet(f); e.target.value = ''; }; };
 
@@ -567,6 +898,27 @@ function saveSettings() {
   }
   s.days = days; s.periods = P;
   normalize(); save(); render(); toast('Maklumat asas disimpan.');
+}
+// v12 — Pratetap masa KP2027 Pendidikan Khas (slaid simulasi JPN Johor).
+// Rendah Tahap 1 (slaid 6-7): 12 waktu, W4 = PPK 09:00-09:15, rehat 09:15-09:45.
+// Menengah Rendah (slaid 11): 11 waktu, W4 09:00-09:30, rehat 09:30-09:50.
+// Hanya tukar hari/waktu jika belum sepadan; kad sedia ada tidak disentuh
+// apabila bilangan waktu dan hari sudah sama (kes biasa selepas import fail contoh).
+function applyKpTimes(kind) {
+  const s = DB.settings;
+  const days = ['Isnin', 'Selasa', 'Rabu', 'Khamis', 'Jumaat'];
+  const target = kind === 'rendah' ? 12 : 11;
+  const times = kind === 'rendah'
+    ? [['07:30', '08:00'], ['08:00', '08:30'], ['08:30', '09:00'], ['09:00', '09:15'], ['09:45', '10:15'], ['10:15', '10:45'], ['10:45', '11:15'], ['11:15', '11:45'], ['11:45', '12:15'], ['12:15', '12:45'], ['12:45', '13:15'], ['13:15', '13:45']]
+    : [['07:30', '08:00'], ['08:00', '08:30'], ['08:30', '09:00'], ['09:00', '09:30'], ['09:50', '10:20'], ['10:20', '10:50'], ['10:50', '11:20'], ['11:20', '11:50'], ['11:50', '12:20'], ['12:20', '12:50'], ['12:50', '13:20']];
+  if (DB.cards.length && (s.periods !== target || s.days.join() !== days.join())) {
+    if (!confirm('Pratetap ini menetapkan hari Isnin-Jumaat dan ' + target + ' waktu sehari. Kad di luar julat baharu akan dibuang. Teruskan?')) return;
+  }
+  s.days = days; s.periods = target;
+  s.times = times.map(([a, b]) => ({ s: a, e: b }));
+  s.breaks = [3];
+  normalize(); save(); render();
+  toast(kind === 'rendah' ? 'Masa KP2027 Rendah (12 waktu) dipakai.' : 'Masa KP2027 Menengah (11 waktu) dipakai.');
 }
 function autoTimes() {
   const P = Math.min(20, Math.max(1, parseInt($('#s_periods').value) || 1));
@@ -1521,9 +1873,48 @@ function buildFromTabs(tabs, log) {
   const days = daySet.size ? ALL_DAYS.filter(d => daySet.has(d)) : old.days.slice();
   const P = maxP || old.periods;
 
+  // v13 — Tab Sekolah (Medan/Nilai): kod ialah kunci sekolah dalam SATU Sheet.
+  const tSek = table(T('Sekolah'), ['Medan', 'Nilai']);
+  const metaSek = {};
+  if (tSek) tSek.rows.forEach(r => { metaSek[tSek.get(r, 'Medan')] = tSek.get(r, 'Nilai'); });
+  const kodFail = normKod(metaSek['Kod Sekolah'] || '');
+  if (kodFail && !/^[A-Z0-9]{3,10}$/.test(kodFail)) throw new Error('Kod sekolah dalam tab Sekolah tidak sah — guna huruf besar dan digit sahaja (cth JBA1001).');
+  // v13 — Tab Masa (Waktu/Mula/Tamat): masa setiap waktu + rehat dikesan dari
+  // jurang antara waktu (tamat W4 09:15, mula W5 09:45 = rehat selepas W4).
+  const tMasa = table(T('Masa'), ['Waktu', 'Mula', 'Tamat']);
+  let masaTimes = null, masaBreaks = null;
+  if (tMasa) {
+    const mm = {};
+    tMasa.rows.forEach(r => { const w = parseInt(tMasa.get(r, 'Waktu')); const a = tMasa.get(r, 'Mula'), b = tMasa.get(r, 'Tamat'); if (!isNaN(w) && a && b) mm[w] = { s: a, e: b }; });
+    if (Object.keys(mm).length === P) {
+      masaTimes = []; for (let i = 1; i <= P; i++) masaTimes.push(mm[i]);
+      const toMin = t => { const m = /^(\d{1,2}):(\d{2})/.exec(t); return m ? (+m[1]) * 60 + (+m[2]) : null; };
+      masaBreaks = [];
+      for (let i = 0; i < P - 1; i++) { const e = toMin(masaTimes[i].e), s = toMin(masaTimes[i + 1].s); if (e != null && s != null && s > e) masaBreaks.push(i); }
+    }
+  }
+  // v13 — Tab Sesi (Sesi/Kelas/Waktu/Mula/Tamat): kumpulan kelas + masa setiap sesi.
+  const tSesi = table(T('Sesi'), ['Sesi', 'Kelas', 'Waktu', 'Mula', 'Tamat']);
+  let sessions = [];
+  if (tSesi) {
+    const byName = {};
+    tSesi.rows.forEach(r => {
+      const nm = tSesi.get(r, 'Sesi'); if (!nm) return;
+      const s = byName[nm] = byName[nm] || { nama: nm, kelas: [], masa: {} };
+      tSesi.get(r, 'Kelas').split(',').map(x => x.trim()).filter(Boolean).forEach(k => { if (!s.kelas.includes(k)) s.kelas.push(k); });
+      const w = parseInt(tSesi.get(r, 'Waktu')); const a = tSesi.get(r, 'Mula'), b = tSesi.get(r, 'Tamat');
+      if (!isNaN(w) && a && b) s.masa[w] = { mula: a, tamat: b };
+    });
+    sessions = Object.values(byName);
+  }
+
   const d = blank();
-  Object.assign(d.settings, { school: old.school, year: old.year, sheetUrl: old.sheetUrl, autoSync: old.autoSync, extraTabs: old.extraTabs, days, periods: P,
-    times: old.periods === P && old.times.length === P ? old.times : defaultTimes(P), breaks: old.periods === P ? old.breaks : [] });
+  Object.assign(d.settings, { school: metaSek['Nama Sekolah'] || old.school, year: metaSek['Tahun'] || old.year, sheetUrl: old.sheetUrl, autoSync: old.autoSync, extraTabs: old.extraTabs, days, periods: P,
+    kodSekolah: kodFail || old.kodSekolah, namaSekolah: metaSek['Nama Sekolah'] || old.namaSekolah, jenisSekolah: metaSek['Jenis'] || old.jenisSekolah,
+    sessions: sessions.length ? sessions : old.sessions,
+    sheetUrlsByState: old.sheetUrlsByState,
+    times: masaTimes || (old.periods === P && old.times.length === P ? old.times : defaultTimes(P)),
+    breaks: masaBreaks !== null ? masaBreaks : (old.periods === P ? old.breaks : []) });
 
   // keep previous colours when re-syncing
   const oldColor = {}; [...DB.subjects, ...DB.teachers].forEach(x => oldColor[up(x.name)] = x.color);
@@ -1596,6 +1987,23 @@ function buildFromTabs(tabs, log) {
     });
   });
   d.lessons.forEach(l => delete l._sessions);
+  // v13 — Relief: Freeze + Rekod dibaca daripada fail (Status harian kekal
+  // dalam app — ia ditulis ke Sheet sebagai bahagian Relief_Status, bukan fail).
+  const tFreeze = table(T('Relief_Freeze'), ['Guru']);
+  if (tFreeze) tFreeze.rows.forEach(r => { const g = tFreeze.get(r, 'Guru'); if (g) d.relief.freeze.push({ guru: g, sebab: tFreeze.get(r, 'Sebab') || '' }); });
+  const tRekod = table(T('Relief_Rekod'), ['Tarikh', 'Waktu']);
+  if (tRekod) tRekod.rows.forEach(r => {
+    const tarikh = tRekod.get(r, 'Tarikh'); const w = parseInt(tRekod.get(r, 'Waktu'));
+    if (!tarikh || isNaN(w)) return;
+    d.relief.rekod.push({ tarikh, hari: tRekod.get(r, 'Hari') || '', waktu: w, kelas: tRekod.get(r, 'Kelas') || '', subjek: tRekod.get(r, 'Subjek') || '', guruAsal: tRekod.get(r, 'Guru Asal') || '', pengganti: tRekod.get(r, 'Pengganti') || '' });
+  });
+  const tStatus = table(T('Relief_Status'), ['Tarikh', 'Guru']);
+  if (tStatus) tStatus.rows.forEach(r => {
+    const tarikh = tStatus.get(r, 'Tarikh'); const g = tStatus.get(r, 'Guru'); if (!tarikh || !g) return;
+    const st = d.relief.status[tarikh] = d.relief.status[tarikh] || {};
+    const splitNums = s => String(s || '').split(',').map(x => parseInt(x.trim())).filter(n => !isNaN(n));
+    st[g] = { reason: tStatus.get(r, 'Sebab') || 'Cuti', blocked: splitNums(tStatus.get(r, 'Sekatan')), ajarSendiri: splitNums(tStatus.get(r, 'Ajar Sendiri')) };
+  });
   // Fix perWeek so lessons whose placements used shorter runs still sum correctly
   d.lessons.forEach(l => { const pl = d.cards.filter(c => c.lessonId === l.id).reduce((a, c) => a + c.len, 0); if (pl > l.perWeek) l.perWeek = pl; });
   const totalPeriods = sumPeriods(d.lessons);
@@ -1605,80 +2013,68 @@ function buildFromTabs(tabs, log) {
 }
 function applyImport(res, log) {
   if (generating) throw new Error('Hentikan penjana sebelum memuatkan data baharu.');
+  // v13 — Status harian Relief diurus dalam app, bukan fail: kekalkan status
+  // sedia ada (fail/Sheet yang ada bahagian Relief_Status mengatasi tarikh sama).
+  res.d.relief.status = { ...((DB.relief && DB.relief.status) || {}), ...res.d.relief.status };
   res.d.settings.teacherFilters = { ...DB.settings.teacherFilters };
   restoreSlotBlocks(res.d, DB.settings.blockOverrides);
   DB = res.d; normalize(); save();
   if (res.placedCount < res.totalPeriods) log(`⚠ ${res.totalPeriods - res.placedCount} waktu belum disusun — tekan "Semak & Jana" untuk lengkapkan secara automatik.`);
   toast('Jadual sekolah siap dimuatkan!');
 }
+// v13 — Pemetaan URL ikut negeri: satu baris setiap negeri, cth "J=https://script.google.com/macros/s/.../exec".
+function parseStateUrls(text) {
+  const m = {};
+  String(text || '').split('\n').forEach(line => {
+    const mm = /^\s*([A-Za-z])\s*=\s*(https?:\/\/\S+)\s*$/.exec(line);
+    if (mm) m[mm[1].toUpperCase()] = mm[2];
+  });
+  return m;
+}
 let syncing = false;
 async function syncSheet(manual) {
   if (syncing) return;
   const S = DB.settings;
-  if (manual) {
-    S.sheetUrl = $('#g_url').value.trim(); S.autoSync = $('#g_auto').checked; S.extraTabs = $('#g_extra').value; save();
+  // v13 — segerak perlukan kod sekolah; paparan gate tidak ada medan #g_url.
+  if (manual && $('#g_url')) {
+    S.sheetUrl = $('#g_url').value.trim(); S.autoSync = $('#g_auto').checked; S.extraTabs = $('#g_extra').value;
+    const st = $('#g_state'); if (st) S.sheetUrlsByState = parseStateUrls(st.value);
+    save();
   }
-  const isScript = /script\.google(usercontent)?\.com\/macros\//.test(S.sheetUrl);
-  const id = isScript ? 'script' : sheetId(S.sheetUrl);
-  const logEl = manual ? $('#g_log') : null, bar = manual ? $('#g_bar') : null;
+  if (!S.kodSekolah) { if (manual) toast('Masukkan kod sekolah dahulu.'); return; }
+  // v13 — data ditapis ikut kod sekolah di server; baca terus Sheet (gviz) dibuang.
+  const apiUrl = sheetUrlFor(S.kodSekolah).trim();
+  const logEl = manual ? ($('#g_log') || $('#gateLog')) : null, bar = manual ? $('#g_bar') : null;
   const lines = []; const log = m => { lines.push(m); if (logEl) logEl.innerHTML = lines.map(esc).join('<br>'); };
-  if (!id) { if (manual) toast('Pautan Google Sheet tidak sah.'); return; }
+  if (!/script\.google(usercontent)?\.com\/macros\//.test(apiUrl)) { log('✖ Perlukan URL Apps Script (/exec) — v13 tidak lagi membaca Google Sheet terus (data ditapis ikut kod sekolah di server).'); if (manual) toast('Perlukan URL Apps Script (/exec).'); return; }
   syncing = true; const btn = manual ? $('#g_btn') : null; if (btn) { btn.disabled = true; btn.textContent = '⏳ Memuatkan...'; }
   try {
-    if (isScript) {
-      log('⏳ Menghubungi Apps Script ...'); if (bar) bar.style.width = '30%';
-      const r = await fetch(S.sheetUrl.trim() + (S.sheetUrl.includes('?') ? '&' : '?') + '_=' + Date.now(), { cache: 'no-store', redirect: 'follow' });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.error || 'Apps Script ralat');
-      log('• ' + Object.keys(j.tabs).length + ' tab diterima' + (j.name ? ' dari "' + j.name + '"' : ''));
-      if (bar) bar.style.width = '80%';
-      const st = j.tabs['_APP_STATE'];
-      if (st && st.length) {
-        const saved = JSON.parse(st.map(r => r[0] || '').join(''));
-        Object.assign(saved.settings, { sheetUrl: S.sheetUrl, autoSync: S.autoSync, extraTabs: S.extraTabs });
-        suppressPush = true; DB = saved; normalize(); save(); suppressPush = false;
-        log('✓ Data terkini app dimuat dari Google Sheet.'); if (bar) bar.style.width = '100%';
-        if (manual) setTimeout(() => go('view'), 900); else go(current === 'home' ? 'view' : current);
+    log('⏳ Menghubungi Apps Script (' + S.kodSekolah + ') ...'); if (bar) bar.style.width = '30%';
+    const r = await fetch(apiUrl + (apiUrl.includes('?') ? '&' : '?') + 'kod=' + encodeURIComponent(S.kodSekolah) + '&_=' + Date.now(), { cache: 'no-store', redirect: 'follow' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    if (!j.ok) {
+      if (j.code === 'NOT_REGISTERED') {
+        log('✖ ' + j.error);
+        const gl = $('#gateLog'); if (gl) gl.textContent = j.error + ' Daftar di bawah.';
+        if (manual) toast('Kod sekolah belum berdaftar — daftar di bawah.');
         return;
       }
-      const res = buildFromTabs(j.tabs, log);
-      res.d.settings.sheetUrl = S.sheetUrl; res.d.settings.autoSync = S.autoSync; res.d.settings.extraTabs = S.extraTabs;
-      applyImport(res, log); if (bar) bar.style.width = '100%';
+      throw new Error(j.error || 'Apps Script ralat');
+    }
+    if (bar) bar.style.width = '80%';
+    if (j.hasState && j.state) {
+      const saved = j.state;
+      Object.assign(saved.settings, { sheetUrl: S.sheetUrl, autoSync: S.autoSync, extraTabs: S.extraTabs, sheetUrlsByState: S.sheetUrlsByState || {}, kodSekolah: j.kod, namaSekolah: j.nama, jenisSekolah: j.jenis });
+      suppressPush = true; DB = saved; normalize(); save(); suppressPush = false;
+      log('✓ Data ' + (j.nama || j.kod) + ' dimuat dari Google Sheet.'); if (bar) bar.style.width = '100%';
       if (manual) setTimeout(() => go('view'), 900); else go(current === 'home' ? 'view' : current);
       return;
     }
-    const tabs = {};
-    const base = ['Subjects', 'Classes', 'Classrooms', 'Teachers', 'Lessons'];
-    let done = 0;
-    for (const n of base) {
-      try { tabs[n] = await fetchTab(id, n); log('• ' + n); } catch (e) { log('✖ ' + n + ': ' + e.message); if (n === 'Lessons' || n === 'Subjects') throw e; }
-      if (bar) bar.style.width = (++done / 30 * 100) + '%';
-    }
-    // subject tabs: "<SUBJECT NAME>." plus extras
-    const tSub = table(tabs.Subjects, ['Subject', 'Short']);
-    const names = new Set();
-    if (tSub) tSub.rows.forEach(r => { const n = tSub.get(r, 'Subject'); if (n) names.add(n + '.'); });
-    DEFAULT_EXTRA_TABS.forEach(n => names.add(n));
-    String(S.extraTabs || '').split('\n').map(norm).filter(Boolean).forEach(n => names.add(n));
-    const list = [...names]; const sigs = new Set();
-    const total = base.length + list.length; let got = 0;
-    for (let i = 0; i < list.length; i += 6) {
-      await Promise.all(list.slice(i, i + 6).map(async n => {
-        try {
-          const rows = await fetchTab(id, n);
-          const sig = JSON.stringify(rows).length + ':' + JSON.stringify(rows.slice(0, 20));
-          // gviz returns the first tab when a tab name doesn't exist -> parseSubjectTab rejects it
-          if (parseSubjectTab(rows) && !sigs.has(sig)) { sigs.add(sig); tabs[n] = rows; got++; }
-        } catch (e) { /* tab missing */ }
-        done++; if (bar) bar.style.width = Math.min(100, done / total * 100) + '%';
-      }));
-    }
-    log(`• ${got} tab jadual subjek dijumpai`);
-    const res = buildFromTabs(tabs, log);
-    res.d.settings.sheetUrl = S.sheetUrl; res.d.settings.autoSync = S.autoSync; res.d.settings.extraTabs = S.extraTabs;
-    applyImport(res, log);
-    if (bar) bar.style.width = '100%';
+    log('• ' + Object.keys(j.tabs).length + ' bahagian diterima' + (j.name ? ' dari "' + j.name + '"' : ''));
+    const res = buildFromTabs(j.tabs, log);
+    res.d.settings.sheetUrl = S.sheetUrl; res.d.settings.autoSync = S.autoSync; res.d.settings.extraTabs = S.extraTabs; res.d.settings.sheetUrlsByState = S.sheetUrlsByState || {};
+    applyImport(res, log); if (bar) bar.style.width = '100%';
     if (manual) setTimeout(() => go('view'), 900); else go(current === 'home' ? 'view' : current);
   } catch (e) {
     log('✖ Gagal: ' + e.message + '. Pastikan sheet dikongsi "Sesiapa yang mempunyai pautan" dan ada internet.');
@@ -1740,34 +2136,81 @@ async function readXlsxTabs(file, onProgress) {
   return tabs;
 }
 // Hantar arahan tulis ke Apps Script (doPost). text/plain = tiada preflight CORS.
-async function sheetPost(body) {
-  const url = ($('#g_url')?.value || DB.settings.sheetUrl || '').trim();
+// v13 — Semua tulis berskop kod sekolah. Kunci: kata laluan admin (pemilik
+// Sheet) ATAU PIN sekolah (backend terima kedua-duanya). keyOverride untuk
+// pendaftaran (kata laluan admin ditaip dalam borang daftar).
+async function sheetPost(body, keyOverride) {
+  const kod = normKod(body.kod || DB.settings.kodSekolah);
+  if (!kod) throw new Error('Kod sekolah tiada — buka jadual sekolah dahulu.');
+  const url = sheetUrlFor(kod).trim();
   if (!/script\.google\.com\/macros\//.test(url)) throw new Error('Perlukan URL Apps Script (/exec), bukan pautan Google Sheet biasa.');
-  const key = $('#g_key')?.value || ''; if (!key) throw new Error('Sila isi kata laluan admin.');
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, key }), redirect: 'follow' });
+  const key = keyOverride || $('#g_key')?.value || schoolPin() || adminKey();
+  if (!key) throw new Error('Sila isi kata laluan admin atau PIN sekolah.');
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, kod, key }), redirect: 'follow' });
   let j; try { j = await r.json(); } catch (e) { throw new Error('Jawapan Apps Script tidak sah. Pastikan Code.gs terkini sudah di-Deploy (New version).'); }
   if (!j.ok) throw new Error(j.error || 'Gagal.'); return j;
 }
+// v13 — Daftar sekolah baharu (sekali sahaja; perlukan kata laluan admin).
+async function daftarSekolah() {
+  const kod = normKod($('#regKod').value);
+  const nama = $('#regNama').value.trim();
+  const jenis = $('#regJenis').value;
+  const pin = $('#regPin').value.trim();
+  const key = $('#regKey').value.trim();
+  const logEl = $('#regLog');
+  if (!kod || !nama || !/^\d{4,8}$/.test(pin) || !key) { if (logEl) logEl.textContent = '✖ Lengkapkan semua medan — PIN 4-8 digit, kata laluan admin diperlukan.'; return; }
+  try {
+    if (logEl) logEl.textContent = '⏳ Mendaftarkan ' + kod + ' ...';
+    const j = await sheetPost({ action: 'register', kod, nama, jenis, pin }, key);
+    DB.settings.kodSekolah = j.kod; DB.settings.namaSekolah = j.nama; DB.settings.jenisSekolah = jenis;
+    setSchoolPin(pin); save();
+    toast('Sekolah ' + j.nama + ' (' + j.kod + ') didaftarkan.');
+    go('sheet');
+  } catch (e) { if (logEl) logEl.textContent = '✖ ' + e.message; }
+}
+async function bukaSekolah() {
+  const kod = normKod($('#gateKod').value);
+  if (!kod) return toast('Masukkan kod sekolah (cth JBA1001).');
+  DB.settings.kodSekolah = kod; save();
+  await syncSheet(true);
+}
+function tukarSekolah() {
+  if (!confirm('Tukar sekolah? Jadual sekolah ini kekal tersimpan dalam peranti ini.')) return;
+  DB.settings.kodSekolah = ''; DB.settings.namaSekolah = ''; DB.settings.jenisSekolah = '';
+  save(); go('gate');
+}
+async function migrasiSekolah() {
+  const log = m => { const el = $('#s_log'); if (el) el.textContent = m; };
+  if (!DB.settings.kodSekolah) return log('✖ Buka jadual sekolah dahulu.');
+  if (!confirm('Salin SEMUA tab lama (gaya v11/v12) dalam Google Sheet ini ke dalam tab sekolah ' + DB.settings.kodSekolah + '? Tab lama TIDAK dipadam.')) return;
+  try { log('⏳ Memigrasi tab lama ...'); const j = await sheetPost({ action: 'migrate' }); log('✓ ' + j.bahagian.length + ' tab lama disalin: ' + j.bahagian.join(', ')); toast('Migrasi selesai — tekan Muat & bina jadual.'); }
+  catch (e) { log('✖ ' + e.message); }
+}
 async function downloadSheetXlsx() {
   const log = m => { const el = $('#s_log'); if (el) el.textContent = m; };
-  const url = ($('#g_url')?.value || DB.settings.sheetUrl || '').trim();
+  // v13 — muat turun bahagian sekolah ini sahaja (fail=1: tabs, bukan state).
+  const kod = normKod(DB.settings.kodSekolah);
+  if (!kod) return log('✖ Buka jadual sekolah dahulu.');
+  const url = sheetUrlFor(kod).trim();
   if (!/script\.google\.com\/macros\//.test(url)) return log('✖ Perlukan URL Apps Script (/exec).');
   try {
-    log('⏳ Memuat turun dari Google Sheet ...');
+    log('⏳ Memuat turun data ' + kod + ' dari Google Sheet ...');
     if (!window.XLSX) await loadScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
-    const r = await fetch(url + (url.includes('?') ? '&' : '?') + '_=' + Date.now(), { cache: 'no-store', redirect: 'follow' });
+    const r = await fetch(url + (url.includes('?') ? '&' : '?') + 'kod=' + encodeURIComponent(kod) + '&fail=1&_=' + Date.now(), { cache: 'no-store', redirect: 'follow' });
     const j = await r.json(); if (!j.ok) throw new Error(j.error || 'Apps Script ralat');
     const wb = XLSX.utils.book_new();
-    Object.keys(j.tabs).filter(n => n !== '_APP_STATE').forEach(n => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(j.tabs[n].length ? j.tabs[n] : [['']]), n.slice(0, 31)));
-    if (!wb.SheetNames.length) throw new Error('Google Sheet kosong.');
-    XLSX.writeFile(wb, (j.name || 'jadual-google-sheet').replace(/[^\w\- ]+/g, '_') + '.xlsx');
+    Object.keys(j.tabs).forEach(n => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(j.tabs[n].length ? j.tabs[n] : [['']]), n.slice(0, 31)));
+    if (!wb.SheetNames.length) throw new Error('Google Sheet kosong untuk sekolah ini.');
+    XLSX.writeFile(wb, (kod + '-jadual').replace(/[^\w\- ]+/g, '_') + '.xlsx');
     log('✓ Fail Excel dimuat turun.');
   } catch (e) { log('✖ ' + e.message); }
 }
 async function clearSheetData() {
   const log = m => { const el = $('#s_log'); if (el) el.textContent = m; };
-  if (!confirm('Kosongkan SEMUA data dalam Google Sheet? Tindakan ini tidak boleh diundur.')) return;
-  try { log('⏳ Mengosongkan Google Sheet ...'); const j = await sheetPost({ action: 'clear' }); log('✓ Google Sheet dikosongkan (' + j.sheets + ' tab).'); toast('Google Sheet dikosongkan.'); }
+  // v13 — kosongkan data SEKOLAH INI sahaja; sekolah lain tidak terjejas.
+  if (!DB.settings.kodSekolah) return log('✖ Buka jadual sekolah dahulu.');
+  if (!confirm('Kosongkan data sekolah ' + DB.settings.kodSekolah + ' sahaja dalam Google Sheet? Sekolah lain tidak terjejas. Tindakan ini tidak boleh diundur.')) return;
+  try { log('⏳ Mengosongkan data ' + DB.settings.kodSekolah + ' ...'); const j = await sheetPost({ action: 'clear' }); log('✓ Data ' + j.kod + ' dikosongkan.'); toast('Data sekolah dikosongkan.'); }
   catch (e) { log('✖ ' + e.message); }
 }
 let uploadingSheet = false;
@@ -1776,37 +2219,44 @@ async function uploadXlsxToSheet(file) {
   const log = m => { if (logEl) logEl.textContent = m; };
   const setBar = p => { if (barEl) barEl.style.width = Math.max(0, Math.min(100, p)) + '%'; };
   if (uploadingSheet) return log('⏳ Muat naik sedang berjalan — sila tunggu sehingga selesai.');
-  if (!confirm('Gantikan SEMUA data Google Sheet dengan fail ' + file.name + '?')) return;
   uploadingSheet = true; const t0 = Date.now();
   try {
     // v11 — Punca lag #2 & #3: kod lama hantar SEMUA tab dalam SATU POST gergasi
     // (JSON.stringify berjuta sel di thread utama, tiada kemajuan, Apps Script pula
-    // mesti tulis semua sekali dalam satu execution 6 minit). Sekarang: satu tab
+    // mesti tulis semua sekali dalam satu execution 6 minit). Sekarang: satu bahagian
     // setiap panggilan, ada bar kemajuan + anggaran masa, dan UI sempat dikemas kini.
     log('⏳ Membaca ' + file.name + ' ...'); setBar(2);
     const tabs = await readXlsxTabs(file, (done, total, name) => { log('⏳ Membaca ' + file.name + ' ... tab ' + done + '/' + total + ' — ' + name); setBar(Math.round(done / total * 20)); });
     const names = Object.keys(tabs);
     if (!names.length) throw new Error('Fail Excel kosong.');
+    // v13 — kod sekolah tujuan diambil dari tab Sekolah fail (jika ada); jika
+    // tiada, guna sekolah yang sedang dibuka. Sekolah lain tidak terjejas.
+    const tSekUp = table(tabs['Sekolah'] || null, ['Medan', 'Nilai']);
+    let kodUp = '';
+    if (tSekUp) tSekUp.rows.forEach(r => { if (tSekUp.get(r, 'Medan') === 'Kod Sekolah') kodUp = normKod(tSekUp.get(r, 'Nilai')); });
+    const upKod = kodUp || DB.settings.kodSekolah;
+    if (!upKod) throw new Error('Kod sekolah tiada — fail mesti ada tab Sekolah, atau buka jadual sekolah dahulu.');
+    if (!confirm('Gantikan data sekolah ' + upKod + ' dalam Google Sheet dengan fail ' + file.name + '? Sekolah lain tidak terjejas.')) return;
     const totalRows = names.reduce((a, n) => a + tabs[n].length, 0);
     const jsonKB = Math.round(JSON.stringify(tabs).length / 1024);
-    log('⏳ ' + names.length + ' tab · ' + totalRows + ' baris sebenar · ' + jsonKB + ' KB — mula menghantar satu tab demi satu tab ...');
-    await sheetPost({ action: 'beginReplace' }); setBar(25);
+    log('⏳ ' + names.length + ' tab · ' + totalRows + ' baris sebenar · ' + jsonKB + ' KB — mula menghantar satu bahagian demi satu bahagian ke ' + upKod + ' ...');
+    await sheetPost({ action: 'beginReplace', kod: upKod }); setBar(25);
     for (let i = 0; i < names.length; i++) {
       const n = names[i];
       const elapsed = (Date.now() - t0) / 1000, frac = i / names.length;
       const eta = frac > 0.05 ? Math.round(elapsed / frac * (1 - frac)) : 0;
-      log('⏳ Menghantar tab ' + (i + 1) + '/' + names.length + ' — ' + n + ' (' + tabs[n].length + ' baris)' + (eta ? ' · lebih kurang ' + eta + 's lagi' : ''));
+      log('⏳ Menghantar bahagian ' + (i + 1) + '/' + names.length + ' — ' + n + ' (' + tabs[n].length + ' baris)' + (eta ? ' · lebih kurang ' + eta + 's lagi' : ''));
       setBar(Math.round(25 + frac * 65));
       let ok = false, lastErr = null;
       for (let attempt = 1; attempt <= 2 && !ok; attempt++) {
-        try { await sheetPost({ action: 'replaceTab', tab: n, rows: tabs[n] }); ok = true; }
+        try { await sheetPost({ action: 'savePart', kod: upKod, bahagian: n, rows: tabs[n] }); ok = true; }
         catch (e) { lastErr = e; if (attempt < 2) await yieldUI(); }
       }
-      if (!ok) throw new Error('Gagal pada tab "' + n + '": ' + (lastErr && lastErr.message || lastErr));
+      if (!ok) throw new Error('Gagal pada bahagian "' + n + '": ' + (lastErr && lastErr.message || lastErr));
       await yieldUI();
     }
-    const j = await sheetPost({ action: 'finishReplace' }); setBar(95);
-    log('✓ ' + j.sheets + ' tab dimasukkan ke Google Sheet. Membina jadual daripada data yang baru dimuat naik ...');
+    const j = await sheetPost({ action: 'finishReplace', kod: upKod }); setBar(95);
+    log('✓ ' + j.bahagian + ' bahagian dimasukkan ke Google Sheet. Membina jadual daripada data yang baru dimuat naik ...');
     toast('Excel dimasukkan ke Google Sheet.');
     // v11 — Punca lag #4: kod lama panggil syncSheet(true) selepas upload, iaitu
     // muat turun semula SEMUA tab dari Sheet + bina semula (kerja berganda).
@@ -1820,7 +2270,7 @@ async function uploadXlsxToSheet(file) {
     } finally { suppressPush = false; }
     schedulePush(); // satu simpanan latar _APP_STATE selepas 3s, bukan serta-merta
     setBar(100);
-    log('✓ Jadual siap — ' + j.sheets + ' tab · ' + totalRows + ' baris · ' + Math.round((Date.now() - t0) / 1000) + 's.');
+    log('✓ Jadual siap — ' + j.bahagian + ' bahagian · ' + totalRows + ' baris · ' + Math.round((Date.now() - t0) / 1000) + 's.');
     setTimeout(() => go('view'), 900);
   } catch (e) { log('✖ ' + e.message + ' — data mungkin separa diganti. Muat naik semula fail yang sama untuk lengkapkan.'); }
   finally { uploadingSheet = false; setTimeout(() => setBar(0), 2000); }
@@ -1862,6 +2312,175 @@ $('#fileIn').addEventListener('change', e => {
 });
 function loadDemo() { if (DB.lessons.length && !confirm('Ganti data semasa dengan data contoh?')) return; DB = demo(); normalize(); save(); render(); toast('Data contoh dimuatkan. Pergi ke "Semak & Jana".'); }
 function newFile() { if (!confirm('Padam semua data dan mula fail baharu?')) return; DB = blank(); save(); render(); }
+
+/* =========================================================
+   RELIEF (v13) — dibina atas Enjin Relief Naim (ReliefEngine).
+   Data enjin dijana daripada kad jadual semasa, bukan fail berasingan.
+   ========================================================= */
+let _reliefData = null, _reliefDay = '';
+// Tarikh Relief yang dipilih pengguna (kekal merentas render; bukan dalam DB).
+let reliefDateSel = '';
+function namaGuru(short) { const t = DB.teachers.find(t => t.short === short); return t ? t.name : (short || ''); }
+// Data enjin: hari, guru, waktu, free (guru tidak mengajar slot itu),
+// kelas (kad dipecah setiap waktu, satu baris setiap guru), masa.
+function buildReliefData() {
+  const S = DB.settings;
+  const days = S.days;
+  const guru = DB.teachers.map(t => ({ singkat: t.short, nama: t.name }));
+  const waktu = {};
+  days.forEach(d => { waktu[d] = []; for (let p = 0; p < S.periods; p++) waktu[d].push(p + 1); });
+  const busy = {}, kelas = [];
+  DB.cards.forEach(c => {
+    const l = lessonOf(c.lessonId); if (!l) return;
+    const subjShort = subj(l.subjectId).short;
+    const clsNames = l.classIds.map(id => klass(id).name).join(', ');
+    for (let k = 0; k < c.len; k++) {
+      const p = c.period + k, key = c.day + '|' + p;
+      l.teacherIds.forEach(tid => {
+        const sh = teach(tid).short;
+        (busy[key] = busy[key] || new Set()).add(sh);
+        kelas.push({ hari: days[c.day], waktu: p + 1, kelas: clsNames, subjek: subjShort, guru: sh });
+      });
+    }
+  });
+  const free = {};
+  days.forEach((d, di) => {
+    for (let p = 0; p < S.periods; p++) {
+      const b = busy[di + '|' + p] || new Set();
+      free[d + '|' + (p + 1)] = guru.map(g => g.singkat).filter(s => !b.has(s));
+    }
+  });
+  const masa = {};
+  S.times.forEach((t, i) => { masa[i + 1] = { mula: t.s, tamat: t.e }; });
+  return ReliefEngine.normalizeTimetable({ hari: days.slice(), guru, waktu, free, kelas, masa });
+}
+function reliefSessions() {
+  const S = DB.settings;
+  if (S.sessions && S.sessions.length) return S.sessions.map(s => ({ kelas: (s.kelas || []).join(','), masa: s.masa || {} }));
+  const masa = {}; S.times.forEach((t, i) => { masa[i + 1] = { mula: t.s, tamat: t.e }; });
+  return [{ kelas: '', masa }];
+}
+function reliefJulat(w, kelas) {
+  const se = ReliefEngine.sessionForClass(reliefSessions(), kelas);
+  const t = se && se.masa && se.masa[w];
+  if (!t || !t.mula || !t.tamat) return null;
+  const m = v => { const mm = /^(\d{1,2}):(\d{2})/.exec(v); return mm ? (+mm[1]) * 60 + (+mm[2]) : null; };
+  const a = m(t.mula), b = m(t.tamat);
+  return (a != null && b != null && b > a) ? [a, b] : null;
+}
+// Guru tidak boleh diberi relief jika masa bertindih dengan kelasnya dalam sesi lain.
+function reliefClash(g, row, rows, ignore) {
+  if (reliefSessions().length < 2) return false;
+  const r = reliefJulat(row.waktu, row.kelas); if (!r) return false;
+  return (_reliefData.kelas || []).some(k => {
+    if (k.guru !== g || k.hari !== _reliefDay) return false;
+    const j = reliefJulat(k.waktu, k.kelas);
+    return j && j[0] < r[1] && r[0] < j[1];
+  });
+}
+function reliefCtx(dateStr) {
+  const data = buildReliefData();
+  const jsDay = new Date(dateStr + 'T00:00:00').getDay();
+  const day = ReliefEngine.timetableDay(data.hari, jsDay, data.hari[0]);
+  _reliefData = data; _reliefDay = day;
+  const status = (DB.relief.status && DB.relief.status[dateStr]) || {};
+  const absent = Object.keys(status).filter(g => status[g] && status[g].reason && status[g].reason !== 'Hadir');
+  const week = ReliefEngine.schoolWeek(data.hari, 'auto');
+  return { data, day, date: dateStr, status, absent, clash: reliefClash,
+    frozen: (DB.relief.freeze || []).map(f => f.guru),
+    emergency: $('#relEmergency')?.checked || false,
+    weekly: ReliefEngine.weeklyCounts(DB.relief.rekod || [], dateStr, week ? week.startDay : 1),
+    history: ReliefEngine.historyCounts(DB.relief.rekod || [], dateStr) };
+}
+function reliefTukarTarikh(v) {
+  reliefDateSel = v;
+  if (DB.relief.draft && DB.relief.draft.tarikh !== v) DB.relief.draft = null;
+  save(); render();
+}
+function reliefTandaGuru(short) {
+  const dateStr = $('#relDate').value; if (!dateStr) return toast('Pilih tarikh dahulu.');
+  const st = DB.relief.status[dateStr] = DB.relief.status[dateStr] || {};
+  if (st[short] && st[short].reason && st[short].reason !== 'Hadir') delete st[short];
+  else st[short] = { reason: 'Cuti', blocked: [], ajarSendiri: [] };
+  DB.relief.draft = null; save(); render();
+}
+function reliefSebab(short, reason) {
+  const dateStr = $('#relDate').value;
+  const st = DB.relief.status[dateStr] = DB.relief.status[dateStr] || {};
+  st[short] = { ...(st[short] || { blocked: [], ajarSendiri: [] }), reason };
+  DB.relief.draft = null; save(); render();
+}
+function reliefAjarSendiri(short, w, on) {
+  const dateStr = $('#relDate').value;
+  const st = DB.relief.status[dateStr] && DB.relief.status[dateStr][short]; if (!st) return;
+  st.ajarSendiri = st.ajarSendiri || [];
+  if (on && !st.ajarSendiri.includes(w)) st.ajarSendiri.push(w);
+  if (!on) st.ajarSendiri = st.ajarSendiri.filter(x => x !== w);
+  DB.relief.draft = null; save(); render();
+}
+function reliefAuto() {
+  const dateStr = $('#relDate').value; if (!dateStr) return toast('Pilih tarikh dahulu.');
+  const ctx = reliefCtx(dateStr);
+  if (!ctx.absent.length) return toast('Tanda guru tidak hadir dahulu.');
+  const rows = ctx.data.kelas.filter(k => ReliefEngine.needsRelief(k, ctx.day, ctx.absent, ctx.status))
+    .sort((a, b) => a.waktu - b.waktu || a.kelas.localeCompare(b.kelas))
+    .map(k => ({ hari: ctx.day, waktu: k.waktu, kelas: k.kelas, subjek: k.subjek, guruAsal: k.guru, pengganti: '' }));
+  if (!rows.length) return toast('Tiada slot perlu relief pada hari ini.');
+  const assigned = ReliefEngine.assign(ctx, rows);
+  DB.relief.draft = { tarikh: dateStr, rows: assigned };
+  save(); render();
+  const kosong = assigned.filter(r => !r.pengganti).length;
+  toast(kosong ? 'Susun automatik siap — ' + kosong + ' slot masih kosong (tiada guru sesuai).' : 'Susun automatik siap — semua slot ada pengganti.');
+}
+function reliefTukar(i, short) {
+  const d = DB.relief.draft; if (!d) return;
+  d.rows[i].pengganti = short; save(); render();
+}
+function reliefBuangDraf() { DB.relief.draft = null; save(); render(); }
+function reliefRowsSheet() {
+  const freeze = [['Guru', 'Sebab'], ...(DB.relief.freeze || []).map(f => [f.guru, f.sebab || ''])];
+  const rekod = [['Tarikh', 'Hari', 'Waktu', 'Kelas', 'Subjek', 'Guru Asal', 'Pengganti'], ...(DB.relief.rekod || []).map(r => [r.tarikh, r.hari, r.waktu, r.kelas, r.subjek, r.guruAsal, r.pengganti])];
+  const status = [['Tarikh', 'Guru', 'Sebab', 'Sekatan', 'Ajar Sendiri']];
+  Object.entries(DB.relief.status || {}).forEach(([tarikh, m]) => Object.entries(m).forEach(([g, s]) => status.push([tarikh, g, s.reason || '', (s.blocked || []).join(','), (s.ajarSendiri || []).join(',')])));
+  return { freeze, rekod, status };
+}
+async function reliefSimpanSheet() {
+  const parts = reliefRowsSheet();
+  await sheetPost({ action: 'saveRelief', freeze: parts.freeze, rekod: parts.rekod, status: parts.status });
+}
+async function reliefSimpan() {
+  const d = DB.relief.draft; if (!d || !d.rows.length) return toast('Tiada draf relief untuk disimpan.');
+  const tarikh = d.tarikh;
+  DB.relief.rekod = (DB.relief.rekod || []).filter(r => r.tarikh !== tarikh)
+    .concat(d.rows.filter(r => r.pengganti).map(r => ({ tarikh, hari: r.hari, waktu: r.waktu, kelas: r.kelas, subjek: r.subjek, guruAsal: r.guruAsal, pengganti: r.pengganti })));
+  DB.relief.draft = null; save();
+  try { await reliefSimpanSheet(); toast('Rekod relief ' + tarikh + ' disimpan ke Google Sheet.'); }
+  catch (e) { toast('Rekod disimpan dalam peranti — gagal ke Google Sheet: ' + e.message); }
+  render();
+}
+function reliefFreezeTambah() {
+  const sel = $('#relFreezePilih'); const short = sel && sel.value; if (!short) return;
+  if (!(DB.relief.freeze || []).some(f => f.guru === short)) DB.relief.freeze.push({ guru: short, sebab: '' });
+  save(); reliefSimpanSheet().catch(() => {}); render();
+}
+function reliefFreezeBuang(short) {
+  DB.relief.freeze = (DB.relief.freeze || []).filter(f => f.guru !== short);
+  save(); reliefSimpanSheet().catch(() => {}); render();
+}
+function reliefStats() {
+  const c = {};
+  (DB.relief.rekod || []).forEach(r => { if (r.pengganti) c[r.pengganti] = (c[r.pengganti] || 0) + 1; });
+  return Object.entries(c).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+function reliefCetak() {
+  const d = DB.relief.draft; if (!d || !d.rows.length) return toast('Tiada draf relief untuk dicetak.');
+  const S = DB.settings;
+  const rows = d.rows.map(r => `<tr><td>W${r.waktu}</td><td>${esc(r.kelas)}</td><td>${esc(r.subjek)}</td><td>${esc(namaGuru(r.guruAsal))}</td><td><b>${esc(namaGuru(r.pengganti) || '—')}</b></td></tr>`).join('');
+  const w = window.open('', '_blank');
+  if (!w) return toast('Benarkan tetingkap timbul untuk mencetak.');
+  w.document.write(`<html><head><title>Jadual Relief ${esc(d.tarikh)}</title><style>body{font-family:sans-serif}table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:6px 8px;text-align:left}h1{font-size:18px}</style></head><body><h1>JADUAL RELIEF GURU — ${esc(S.namaSekolah || S.school || '')} (${esc(S.kodSekolah)})</h1><p>Tarikh: ${esc(d.tarikh)} (${esc(d.rows[0] ? d.rows[0].hari : '')})</p><table><tr><th>Waktu</th><th>Kelas</th><th>Subjek</th><th>Guru Tidak Hadir</th><th>Pengganti</th></tr>${rows}</table><script>window.onload=()=>window.print()<\/script></body></html>`);
+  w.document.close();
+}
 
 /* =========================================================
    PWA + STARTUP

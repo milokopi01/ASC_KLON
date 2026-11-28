@@ -1,15 +1,30 @@
 /**
- * Digital Timetable — Google Apps Script (Code.gs) — v11
- * Menghantar SEMUA tab Google Sheet (format eksport aSc TimeTables) sebagai JSON
- * kepada aplikasi Digital Timetable.
+ * Digital Timetable + Relief — Google Apps Script (Code.gs) — v13
+ * SATU Google Sheet untuk BANYAK sekolah. Setiap sekolah disimpan dalam SATU
+ * tab yang dinamakan mengikut KOD SEKOLAH (cth "JBA1001"). Hanya pengguna yang
+ * menggunakan kod sekolah yang sama boleh membaca/menulis data sekolah itu.
  *
- * v11 — Baiki lag muat naik Excel aSc:
- *  - Aksi baharu beginReplace / replaceTab / finishReplace: app hantar SATU tab
- *    setiap panggilan (bukan semua tab dalam satu POST gergasi). Setiap panggilan
- *    pendek, ada kemajuan di app, dan tidak lagi menghampiri had 6 minit Apps Script.
- *  - Tulis berperingkat 1,000 baris setiap setValues (bukan satu setValues gergasi
- *    atas julat kembung), buang baris kosong di hujung, had 60 kolum.
- *  - Aksi lama 'replace' dikekalkan untuk keserasian, tapi kini guna tulis berperingkat juga.
+ * REKA BENTUK (kenapa begini):
+ * - doGet(kod) baca HANYA tab sekolah itu — bukan seluruh Sheet. Muat turun
+ *   kecil (10-30 KB), pantas, dan guru sekolah lain TIDAK nampak data sekolah ini.
+ * - Satu tab = satu sekolah: [Bahagian, JSON]. Bahagian = nama tab asal
+ *   (Subjects, Classes, ..., "Bahasa Melayu.", Relief_Freeze, Relief_Rekod,
+ *   Relief_Status, _APP_STATE#1...). JSON melebihi 40,000 aksara dipecah
+ *   automatik kepada Bahagian#1, #2, ... (had sel Google Sheet 50,000 aksara).
+ * - Tab _SEKOLAH (pendaftaran): Kod | Nama | Jenis | PIN | Tarikh Daftar | Guru | Kelas.
+ * - Tulis perlukan kunci: kata laluan ADMIN_KEY (pemilik Sheet) ATAU PIN sekolah
+ *   (ditetapkan semasa daftar). Baca hanya perlukan kod sekolah yang berdaftar.
+ *
+ * HAD JUJUR: Google hadkan 200 tab setiap Sheet, jadi SATU Sheet muat maksimum
+ * ~198 sekolah. Apabila menghampiri 150 sekolah, pecah ikut negeri: satu Sheet
+ * setiap negeri, app pilih URL ikut huruf pertama kod sekolah (J=Johor, K=Kedah...).
+ * Kod app sudah menyokong pemetaan itu (tetapan sheetUrlsByState).
+ *
+ * v13 — Berbanding v11/v12:
+ * - beginReplace / replaceTab / clear LAMA yang memadam SEMUA tab DIBUANG.
+ *   Semua tulis kini berskop kod sekolah sahaja — sekolah lain tidak terjejas.
+ * - Aksi baharu: register, savePart, saveRelief, saveState (berskop kod), migrate.
+ * - Aksi lama 'replace' tidak lagi disokong (app v13 tidak memanggilnya).
  *
  * CARA PASANG:
  * 1. Buka Google Sheet > Sambungan (Extensions) > Apps Script.
@@ -18,22 +33,164 @@
  *      Execute as : Me (saya)
  *      Who has access : Anyone (Sesiapa sahaja)
  * 4. Klik Deploy, benarkan akses (Authorize), salin "Web app URL" (berakhir /exec).
- * 5. Dalam app Digital Timetable > menu Google Sheet, tampal URL /exec itu > Muat & bina jadual.
+ * 5. Dalam app > Google Sheet, tampal URL /exec itu.
+ * 6. MIGRASI (sekali sahaja, jika Sheet ini sudah ada data v11/v12): dalam app,
+ *    daftar sekolah dengan kod baharu, kemudian tekan "Migrasi data lama (v11/v12)".
+ *    Tab lama TIDAK dipadam — ia disalin ke dalam tab sekolah.
  * Selepas ubah kod: Deploy > Manage deployments > Edit > Version: New version > Deploy.
  */
 
 var SPREADSHEET_ID = '12JX7U3KjfqRIr3HryEejK6xWqg2k8_ZH6YNTjDFQ45s';
-// Kata laluan untuk butang "Kosongkan" & "Muat naik Excel" dalam app. TUKAR kepada kata laluan anda sendiri.
+// Kata laluan pemilik Sheet (Naim). Guru sekolah guna PIN sekolah masing-masing.
 var ADMIN_KEY = '101010';
-var WRITE_CHUNK_ROWS = 1000;
 var MAX_COLS = 60;
+var PART_MAX_CHARS = 40000;
+var REGISTRY_TAB = '_SEKOLAH';
+var REGISTRY_HEADER = ['Kod', 'Nama', 'Jenis', 'PIN', 'Tarikh Daftar', 'Guru', 'Kelas'];
+// Bahagian yang diurus oleh app (bukan fail Excel) — kekal bila Excel baharu dimuat naik.
+var APP_MANAGED_PARTS = ['Relief_Status'];
+
+function normKod_(kod) {
+  return String(kod || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+function validKod_(kod) {
+  return /^[A-Z0-9]{3,10}$/.test(normKod_(kod));
+}
+function registrySheet_(ss) {
+  var sh = ss.getSheetByName(REGISTRY_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(REGISTRY_TAB);
+    sh.getRange(1, 1, 1, REGISTRY_HEADER.length).setValues([REGISTRY_HEADER]);
+    sh.getRange(1, 1, 1, REGISTRY_HEADER.length).setFontWeight('bold');
+  }
+  return sh;
+}
+function registryRows_(ss) {
+  var sh = registrySheet_(ss);
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  var vals = sh.getRange(2, 1, last - 1, REGISTRY_HEADER.length).getDisplayValues();
+  return vals.filter(function (r) { return String(r[0] || '').trim(); }).map(function (r) {
+    return { kod: normKod_(r[0]), nama: String(r[1] || ''), jenis: String(r[2] || ''),
+             pin: String(r[3] || ''), daftar: String(r[4] || ''),
+             guru: String(r[5] || ''), kelas: String(r[6] || '') };
+  });
+}
+function findSchool_(ss, kod) {
+  var rows = registryRows_(ss);
+  for (var i = 0; i < rows.length; i++) if (rows[i].kod === kod) return rows[i];
+  return null;
+}
+function schoolSheet_(ss, kod, create) {
+  var sh = ss.getSheetByName(kod);
+  if (!sh && create) {
+    sh = ss.insertSheet(kod);
+    sh.getRange(1, 1, 1, 2).setValues([['Bahagian', 'Data (JSON)']]);
+    sh.getRange(1, 1, 1, 2).setFontWeight('bold');
+  }
+  return sh;
+}
+/** Baca semua bahagian dalam tab sekolah: {Bahagian: rows}. Pecahan #n dicantum semula. */
+function readParts_(ss, kod) {
+  var sh = schoolSheet_(ss, kod, false);
+  var parts = {};
+  if (!sh) return parts;
+  var last = sh.getLastRow();
+  if (last < 2) return parts;
+  var vals = sh.getRange(2, 1, last - 1, 2).getDisplayValues();
+  var chunks = {};
+  vals.forEach(function (r) {
+    var name = String(r[0] || ''), json = String(r[1] || '');
+    if (!name) return;
+    var m = name.match(/^(.*)#(\d+)$/);
+    if (m) {
+      var base = m[1];
+      chunks[base] = chunks[base] || {};
+      chunks[base][parseInt(m[2], 10)] = json;
+      return;
+    }
+    try { parts[name] = JSON.parse(json); } catch (e) { parts[name] = null; }
+  });
+  Object.keys(chunks).forEach(function (base) {
+    var joined = Object.keys(chunks[base]).sort(function (a, b) { return a - b; })
+      .map(function (k) { return chunks[base][k]; }).join('');
+    try { parts[base] = JSON.parse(joined); } catch (e) { parts[base] = null; }
+  });
+  return parts;
+}
+/** Tulis semula tab sekolah dengan hanya baris yang dikekalkan (keep = fungsi uji nama bahagian). */
+function rewriteSchoolTab_(ss, kod, keepFn, extraRows) {
+  var sh = schoolSheet_(ss, kod, true);
+  var last = sh.getLastRow();
+  var keep = [];
+  if (last >= 2) {
+    var vals = sh.getRange(2, 1, last - 1, 2).getDisplayValues();
+    vals.forEach(function (r) {
+      var n = String(r[0] || '');
+      if (keepFn(n)) keep.push([n, String(r[1] || '')]);
+    });
+  }
+  (extraRows || []).forEach(function (r) { keep.push(r); });
+  sh.clear();
+  sh.getRange(1, 1, 1, 2).setValues([['Bahagian', 'Data (JSON)']]);
+  sh.getRange(1, 1, 1, 2).setFontWeight('bold');
+  if (keep.length) {
+    var rg = sh.getRange(2, 1, keep.length, 2);
+    rg.setNumberFormat('@');
+    rg.setValues(keep);
+  }
+  return keep.length;
+}
+/** Tulis satu bahagian (pecah automatik jika JSON > 40,000 aksara). */
+function writePart_(ss, kod, bahagian, rows) {
+  var json = JSON.stringify(rows == null ? [] : rows);
+  var pieces = [];
+  for (var i = 0; i < json.length; i += PART_MAX_CHARS) pieces.push(json.slice(i, i + PART_MAX_CHARS));
+  if (!pieces.length) pieces = ['[]'];
+  var extra = pieces.map(function (p, i) {
+    return [pieces.length === 1 ? bahagian : bahagian + '#' + (i + 1), p];
+  });
+  rewriteSchoolTab_(ss, kod, function (n) {
+    return !(n === bahagian || n.indexOf(bahagian + '#') === 0);
+  }, extra);
+  return pieces.length;
+}
+function partsToTabs_(parts) {
+  var tabs = {};
+  Object.keys(parts).forEach(function (k) {
+    if (/^_APP_STATE/.test(k)) return; // keadaan penuh app — bukan tab Excel
+    tabs[k] = parts[k]; // termasuk 'JADUAL APP' (jadual boleh dibaca manusia)
+  });
+  return tabs;
+}
+function readAppState_(parts) {
+  if (parts['_APP_STATE'] == null) return null;
+  var v = parts['_APP_STATE'];
+  if (typeof v === 'string') { try { return JSON.parse(v); } catch (e) { return null; } }
+  return v;
+}
 
 function doGet(e) {
   var out;
   try {
-    out = { ok: true, updated: new Date().toISOString(), tabs: readAllTabs_() };
+    var kod = normKod_(e && e.parameter && e.parameter.kod);
+    if (!validKod_(kod)) throw new Error('Kod sekolah diperlukan (cth JBA1001).');
     var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-    out.name = ss.getName();
+    var school = findSchool_(ss, kod);
+    if (!school) {
+      out = { ok: false, code: 'NOT_REGISTERED', error: 'Kod sekolah ' + kod + ' belum berdaftar dalam Google Sheet ini. Daftar dahulu (perlukan kata laluan admin).' };
+    } else {
+      var parts = readParts_(ss, kod);
+      var state = readAppState_(parts);
+      var mahuFail = !!(e && e.parameter && e.parameter.fail);
+      // Jimat data: app biasa guna state penuh sahaja (tabs tidak dihantar);
+      // muat turun fail Excel (fail=1) pula perlukan tabs, bukan state.
+      out = { ok: true, kod: kod, nama: school.nama, jenis: school.jenis,
+              name: ss.getName(),
+              tabs: (mahuFail || !state) ? partsToTabs_(parts) : {},
+              hasState: !!state, state: mahuFail ? null : state,
+              updated: new Date().toISOString() };
+    }
   } catch (err) {
     out = { ok: false, error: String(err && err.message || err) };
   }
@@ -60,97 +217,90 @@ function cleanRows_(rows) {
   return cleaned.map(function (a) { while (a.length < w) a.push(''); return a.slice(0, w); });
 }
 
-/** Tulis satu tab berperingkat 1,000 baris. Pulangkan bilangan baris sebenar ditulis. */
-function writeTab_(ss, name, rows) {
-  var clean = cleanRows_(rows);
-  var old = ss.getSheetByName(name);
-  if (old) ss.deleteSheet(old);
-  var sh = ss.insertSheet(String(name).slice(0, 99));
-  if (!clean.length) return 0;
-  var w = clean[0].length;
-  for (var i = 0; i < clean.length; i += WRITE_CHUNK_ROWS) {
-    var chunk = clean.slice(i, i + WRITE_CHUNK_ROWS);
-    var rg = sh.getRange(i + 1, 1, chunk.length, w);
-    rg.setNumberFormat('@');
-    rg.setValues(chunk);
-  }
-  return clean.length;
-}
-
 function doPost(e) {
   var out;
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    if (!body.key || body.key !== ADMIN_KEY) throw new Error('Kata laluan admin salah.');
+    var kod = normKod_(body.kod);
+    if (!validKod_(kod)) throw new Error('Kod sekolah tidak sah (cth JBA1001).');
+    var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+    var school = findSchool_(ss, kod);
+    var key = String(body.key || '');
+    var isAdmin = key === ADMIN_KEY;
+    var isSchoolPin = !!school && !!school.pin && key === school.pin;
+    // Daftar sekolah baharu hanya dengan kata laluan admin.
+    if (body.action === 'register') {
+      if (!isAdmin) throw new Error('Pendaftaran sekolah baharu perlukan kata laluan admin.');
+      if (school) throw new Error('Kod sekolah ' + kod + ' sudah berdaftar.');
+      var nama = String(body.nama || '').trim();
+      var jenis = String(body.jenis || '').trim();
+      var pin = String(body.pin || '').trim();
+      if (!nama) throw new Error('Nama sekolah diperlukan.');
+      if (!/^\d{4,8}$/.test(pin)) throw new Error('PIN sekolah mesti 4-8 digit.');
+      var sh = registrySheet_(ss);
+      sh.appendRow([kod, nama, jenis, pin, new Date().toISOString().slice(0, 10), '', '']);
+      schoolSheet_(ss, kod, true);
+      out = { ok: true, kod: kod, nama: nama };
+      return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+    }
+    if (!school) throw new Error('Kod sekolah ' + kod + ' belum berdaftar. Daftar dahulu.');
+    if (!isAdmin && !isSchoolPin) throw new Error('Kata laluan admin atau PIN sekolah salah.');
     var lock = LockService.getScriptLock(); lock.waitLock(30000);
     try {
-      var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-      if (body.action === 'clear') {
-        var sheets = ss.getSheets();
-        sheets.forEach(function (sh, i) { if (i === 0) { sh.clear(); sh.setName('Sheet1'); } else ss.deleteSheet(sh); });
-        out = { ok: true, sheets: sheets.length };
-      } else if (body.action === 'beginReplace') {
-        // v11: mula muat naik berperingkat — padam semua tab lama, tinggal penanda sementara.
-        var tmp = ss.insertSheet('__tmp_' + Date.now());
-        ss.getSheets().forEach(function (sh) { if (sh.getSheetId() !== tmp.getSheetId()) ss.deleteSheet(sh); });
+      if (body.action === 'beginReplace') {
+        // Kosongkan tab sekolah ini SAHAJA; bahagian urusan app (Relief_Status) dikekalkan.
+        rewriteSchoolTab_(ss, kod, function (n) {
+          return APP_MANAGED_PARTS.some(function (k) { return n === k || n.indexOf(k + '#') === 0; });
+        }, []);
         out = { ok: true };
-      } else if (body.action === 'replaceTab') {
-        // v11: satu tab setiap panggilan — pendek, tidak timeout.
-        if (!body.tab) throw new Error('Nama tab tiada.');
-        var n = writeTab_(ss, body.tab, body.rows || []);
-        out = { ok: true, tab: body.tab, rows: n };
+      } else if (body.action === 'savePart') {
+        if (!body.bahagian) throw new Error('Nama bahagian tiada.');
+        var n = writePart_(ss, kod, String(body.bahagian).slice(0, 60), cleanRows_(body.rows || []));
+        out = { ok: true, bahagian: body.bahagian, parts: n };
       } else if (body.action === 'finishReplace') {
-        // v11: buang penanda sementara (dan Sheet1 kosong jika ada tab lain).
-        ss.getSheets().forEach(function (sh) { if (/^__tmp_/.test(sh.getName())) ss.deleteSheet(sh); });
-        var s1 = ss.getSheetByName('Sheet1');
-        if (s1 && ss.getSheets().length > 1 && s1.getLastRow() === 0) ss.deleteSheet(s1);
-        out = { ok: true, sheets: ss.getSheets().length };
-      } else if (body.action === 'replace') {
-        // Lama (keserasian): semua tab sekali — kini tulis berperingkat juga.
-        var tabs = body.tabs || {}, names = Object.keys(tabs);
-        if (!names.length) throw new Error('Fail Excel kosong.');
-        var tmp2 = ss.insertSheet('__tmp_' + Date.now());
-        ss.getSheets().forEach(function (sh) { if (sh.getSheetId() !== tmp2.getSheetId()) ss.deleteSheet(sh); });
-        names.forEach(function (nm) { writeTab_(ss, nm, tabs[nm] || []); });
-        ss.deleteSheet(tmp2);
-        out = { ok: true, sheets: names.length };
+        var parts = readParts_(ss, kod);
+        out = { ok: true, bahagian: Object.keys(parts).length };
+      } else if (body.action === 'saveRelief') {
+        if (body.freeze) writePart_(ss, kod, 'Relief_Freeze', cleanRows_(body.freeze));
+        if (body.rekod) writePart_(ss, kod, 'Relief_Rekod', cleanRows_(body.rekod));
+        if (body.status) writePart_(ss, kod, 'Relief_Status', cleanRows_(body.status));
+        out = { ok: true };
       } else if (body.action === 'saveState') {
-        var st = ss.getSheetByName('_APP_STATE') || ss.insertSheet('_APP_STATE');
-        st.clear(); var ch = (body.chunks || []).map(function (c) { return [String(c)]; });
-        if (ch.length) { var r1 = st.getRange(1, 1, ch.length, 1); r1.setNumberFormat('@'); r1.setValues(ch); }
-        st.hideSheet();
-        var rd = body.readable || [];
-        var jt = ss.getSheetByName('JADUAL APP') || ss.insertSheet('JADUAL APP');
-        jt.clear();
-        if (rd.length) { var w = rd[0].length; var r2 = jt.getRange(1, 1, rd.length, w); r2.setNumberFormat('@'); r2.setValues(rd.map(function (r) { var x = r.map(String); while (x.length < w) x.push(''); return x.slice(0, w); })); jt.getRange(1, 1, 1, w).setFontWeight('bold'); }
-        ss.setActiveSheet(jt); ss.moveActiveSheet(1);
+        // Padam bahagian _APP_STATE lama, tulis semula (chunks dicantum dahulu).
+        rewriteSchoolTab_(ss, kod, function (n) { return !/^_APP_STATE/.test(n); }, []);
+        var joined = (body.chunks || []).join('');
+        writePart_(ss, kod, '_APP_STATE', joined);
+        if (body.readable) writePart_(ss, kod, 'JADUAL APP', body.readable);
         out = { ok: true, saved: body.at };
-      } else throw new Error('Arahan tidak dikenali.');
+      } else if (body.action === 'clear') {
+        rewriteSchoolTab_(ss, kod, function () { return false; }, []);
+        out = { ok: true, kod: kod };
+      } else if (body.action === 'migrate') {
+        // Sekali sahaja: salin semua tab mentah gaya v11/v12 ke dalam tab sekolah ini.
+        if (!isAdmin) throw new Error('Migrasi perlukan kata laluan admin.');
+        var names = [];
+        ss.getSheets().forEach(function (sh) {
+          var nm = sh.getName();
+          if (nm === REGISTRY_TAB || nm === kod) return;
+          if (findSchool_(ss, normKod_(nm))) return; // tab sekolah lain
+          var lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
+          var rows = [];
+          if (lastRow >= 1 && lastCol >= 1) {
+            rows = cleanRows_(sh.getRange(1, 1, lastRow, Math.min(lastCol, MAX_COLS)).getDisplayValues());
+          }
+          writePart_(ss, kod, nm, rows);
+          names.push(nm);
+        });
+        out = { ok: true, bahagian: names };
+      } else throw new Error('Arahan tidak dikenali: ' + body.action);
     } finally { lock.releaseLock(); }
   } catch (err) { out = { ok: false, error: String(err && err.message || err) }; }
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
 
-function readAllTabs_() {
-  var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-  var tabs = {};
-  ss.getSheets().forEach(function (sh) {
-    var lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
-    if (lastRow < 1 || lastCol < 1) { tabs[sh.getName()] = []; return; }
-    var values = sh.getRange(1, 1, lastRow, Math.min(lastCol, MAX_COLS)).getDisplayValues();
-    var rows = [];
-    values.forEach(function (r) {
-      var a = r.map(function (c) { return String(c == null ? '' : c); });
-      while (a.length && !a[a.length - 1].trim()) a.pop();
-      if (a.length) rows.push(a);
-    });
-    tabs[sh.getName()] = rows;
-  });
-  return tabs;
-}
-
 /** Jalankan sekali dari editor untuk uji & beri kebenaran. Lihat hasil di Execution log. */
 function testRead() {
-  var t = readAllTabs_();
-  Object.keys(t).forEach(function (k) { Logger.log(k + ': ' + t[k].length + ' baris'); });
+  var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  Logger.log('Sekolah berdaftar: ' + registryRows_(ss).map(function (s) { return s.kod + ' (' + s.nama + ')'; }).join(', '));
+  ss.getSheets().forEach(function (sh) { Logger.log(sh.getName() + ': ' + sh.getLastRow() + ' baris'); });
 }
