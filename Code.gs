@@ -197,13 +197,26 @@ function daftarPengguna_(ss, body) {
   if (pass.length < 6) throw new Error('Kata laluan sekurang-kurangnya 6 aksara.');
   if (!validKod_(kod)) throw new Error('Kod sekolah tidak sah (cth SKM1234).');
   var school = findSchool_(ss, kod);
-  if (!school && !DEMO_KODS[kod]) throw new Error('Kod sekolah ' + kod + ' belum berdaftar — minta Master Admin daftarkan sekolah dahulu.');
+  var pinBaru = '';
+  if (!school && !DEMO_KODS[kod]) {
+    // v24 — Daftar auto: kod belum wujud didaftarkan automatik (tanpa Master Admin).
+    // Nama sekolah = kod (pemegang tempat — nama sebenar diisi di Maklumat Asas).
+    // PIN dijana rawak 4 digit dan dipulangkan supaya app simpan automatik di peranti;
+    // guru pertama boleh kongsi PIN itu dengan guru lain di sekolah yang sama.
+    pinBaru = String(1000 + Math.floor(Math.random() * 9000));
+    var sh = registrySheet_(ss);
+    sh.appendRow([kod, kod, '', pinBaru, new Date().toISOString().slice(0, 10), '', '']);
+    schoolSheet_(ss, kod, true);
+    school = findSchool_(ss, kod);
+  }
   if (cariPengguna_(ss, emel)) throw new Error('Emel sudah didaftar — sila log masuk.');
   var salt = buatSalt_();
   var sh = usersSheet_(ss);
   sh.appendRow([nama, emel, sha256Hex_(salt + ':' + pass), salt, kod, 'guru', new Date().toISOString().slice(0, 10), '', '']);
   var u = cariPengguna_(ss, emel);
-  return sesiOut_(u, buatToken_(ss, u));
+  var out = sesiOut_(u, buatToken_(ss, u));
+  if (pinBaru) out.pinSekolah = pinBaru;
+  return out;
 }
 function logMasuk_(ss, body) {
   var emel = String(body.emel || '').toLowerCase().trim();
