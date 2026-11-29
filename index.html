@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbzsuyXrn6IpMIdfY5Sv9EmRyOJrc8TUIWos71vD4ikZoI_pv14pKUnFlmgJz7Kri4i6/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -510,6 +510,9 @@ else root.ReliefEngine=api;
    DATA MODEL
    lesson = { id, classIds:[], subjectId, teacherIds:[], roomId, perWeek (jumlah waktu), len, minBlok, maxBlok }
    (v25: minBlok/maxBlok = blok minima/maksima serentak sehari, 1-4; len = minBlok)
+   (v26: setWaktu[i] = { nama, periods, times:[{s,e}], breaks:[indeks selepas waktu], rehatSlots:[indeks waktu itu sendiri jadi REHAT] };
+    rehatSlots = waktu rehat (cth W5 = 09:30-10:00), tiada pelajaran disusun di situ;
+    breaks = jurang rehat selepas waktu (cth rehat 30 min selepas W4). Dua cara berbeza.)
    card   = { lessonId, day, period, len, locked }
    off    = { "d-p": true }  (teacher / class / subject)
    ========================================================= */
@@ -539,7 +542,7 @@ function blank() {
     // v17 — URL Apps Script TETAP (DEFAULT_API) untuk semua pengguna; tiada lagi
     // sheetUrl / sheetUrlsByState dalam settings — semua sekolah baca dari SATU
     // Google Sheet yang sama. Nilai lama dalam simpanan peranti diabaikan.
-    settings: { school: '', year: String(new Date().getFullYear()), days: ['Isnin','Selasa','Rabu','Khamis','Jumaat'], periods: 10, times: defaultTimes(10), breaks: [], setWaktu: [], autoSync: true, extraTabs: '', blockOverrides: [], teacherFilters: defaultTeacherFilters(), kodSekolah: '', namaSekolah: '', jenisSekolah: '', sessions: [], mingguSekolah: 'auto', kepalaSurat: { tajuk: 'JADUAL RELIEF GURU', sekolah: '', alamat: '', kod: '', tel: '', faks: '', email: '', logo: '' } },
+    settings: { school: '', year: String(new Date().getFullYear()), days: ['Isnin','Selasa','Rabu','Khamis','Jumaat'], periods: 10, times: defaultTimes(10), breaks: [], rehatSlots: [], setWaktu: [], autoSync: true, extraTabs: '', blockOverrides: [], teacherFilters: defaultTeacherFilters(), kodSekolah: '', namaSekolah: '', jenisSekolah: '', sessions: [], mingguSekolah: 'auto', kepalaSurat: { tajuk: 'JADUAL RELIEF GURU', sekolah: '', alamat: '', kod: '', tel: '', faks: '', email: '', logo: '' } },
     subjects: [], classes: [], rooms: [], teachers: [], lessons: [], cards: [],
     // v13 — Relief: freeze = [{guru, sebab}]; status = {tarikh: {singkatan: {reason, blocked:[], ajarSendiri:[]}}};
     // rekod = [{tarikh, hari, waktu, kelas, subjek, guruAsal, pengganti}]; draft = {tarikh, rows} kerja hari ini.
@@ -636,19 +639,27 @@ function normalize() {
   while (S.times.length < S.periods) { const l = S.times[S.times.length - 1]; S.times.push(defaultTimes(2, l ? l.e : '07:30')[0]); }
   S.times.length = S.periods;
   S.breaks = (S.breaks || []).filter(x => x < S.periods - 1);
+  // v26 — Waktu Rehat (waktu itu sendiri jadi REHAT, bukan jurang selepas waktu).
+  // rehatSlots = indeks waktu (0-based) yang merupakan waktu rehat, bukan waktu mengajar.
+  S.rehatSlots = Array.isArray(S.rehatSlots) ? S.rehatSlots.filter(x => x >= 0 && x < S.periods) : [];
+  S.breaks = S.breaks.filter(x => !S.rehatSlots.includes(x));
   // v23 — Set Waktu Operasi (maks 10 set). Set pertama = "Waktu Utama" dan
   // sentiasa dicerminkan dari settings.periods/times/breaks (kod lama kekal
   // sebagai sumber kebenaran untuk set 1). Set 2-10 disimpan di sini.
   if (!Array.isArray(S.setWaktu) || !S.setWaktu.length) {
-    S.setWaktu = [{ nama: 'Waktu Utama', periods: S.periods, times: S.times.map(t => ({ s: t.s, e: t.e })), breaks: (S.breaks || []).slice() }];
+    S.setWaktu = [{ nama: 'Waktu Utama', periods: S.periods, times: S.times.map(t => ({ s: t.s, e: t.e })), breaks: (S.breaks || []).slice(), rehatSlots: (S.rehatSlots || []).slice() }];
   }
-  S.setWaktu = S.setWaktu.slice(0, 10).map((st, i) => ({
-    nama: String((st && st.nama) || (i === 0 ? 'Waktu Utama' : 'Set ' + (i + 1))).slice(0, 30),
-    periods: Math.min(20, Math.max(1, parseInt(st && st.periods) || S.periods)),
-    times: Array.isArray(st && st.times) && st.times.length ? st.times : S.times,
-    breaks: Array.isArray(st && st.breaks) ? st.breaks.filter(x => x < (parseInt(st.periods) || S.periods) - 1) : []
-  }));
-  S.setWaktu[0] = { nama: S.setWaktu[0].nama || 'Waktu Utama', periods: S.periods, times: S.times, breaks: S.breaks };
+  S.setWaktu = S.setWaktu.slice(0, 10).map((st, i) => {
+    const rs = Array.isArray(st && st.rehatSlots) ? st.rehatSlots.filter(x => x >= 0 && x < (parseInt(st.periods) || S.periods)) : [];
+    return {
+      nama: String((st && st.nama) || (i === 0 ? 'Waktu Utama' : 'Set ' + (i + 1))).slice(0, 30),
+      periods: Math.min(20, Math.max(1, parseInt(st && st.periods) || S.periods)),
+      times: Array.isArray(st && st.times) && st.times.length ? st.times : S.times,
+      breaks: Array.isArray(st && st.breaks) ? st.breaks.filter(x => x < (parseInt(st.periods) || S.periods) - 1 && !rs.includes(x)) : [],
+      rehatSlots: rs
+    };
+  });
+  S.setWaktu[0] = { nama: S.setWaktu[0].nama || 'Waktu Utama', periods: S.periods, times: S.times, breaks: S.breaks, rehatSlots: S.rehatSlots };
   DB.teachers.forEach(t => { t.off = t.off || {}; t.maxDay = +t.maxDay || 0; t.short = t.short || t.name; t.color = t.color || PALETTE[0]; t.tel = t.tel || ''; });
   DB.classes.forEach(c => { c.off = c.off || {}; c.short = c.short || c.name; });
   DB.subjects.forEach(s => { s.off = s.off || {}; s.color = s.color || PALETTE[0]; });
@@ -903,7 +914,7 @@ const VIEWS = {
     </div></div>
     <div class="row" style="margin-top:14px"><button class="btn" onclick="autoTimes()">Kira semula masa automatik</button><button class="btn pri" onclick="saveSettings()">Simpan</button></div></div>
     <div class="card"><h3>🕐 Set Waktu Operasi <span class="muted">(maks 10 set — ikut tahap / sesi)</span></h3>
-    <p class="muted">Setiap kelas guna <b>SATU set waktu</b> (dipilih di paparan Kelas). Kelas berlainan set boleh ada waktu operasi, rehat dan tempoh yang berbeza. <b>Rehat ditetapkan manual:</b> tandakan "Rehat selepas" pada waktu berkenaan, kemudian taip tempoh rehat (minit) — masa mula waktu seterusnya akan dilaraskan automatik. Guru tidak akan clash kerana semakan clash guna <b>masa sebenar</b> (jam:minit), bukan nombor waktu.</p>
+    <p class="muted">Setiap kelas guna <b>SATU set waktu</b> (dipilih di paparan Kelas). Kelas berlainan set boleh ada waktu operasi, rehat dan tempoh yang berbeza. <b>Dua cara tetapkan rehat:</b> (1) <b>Waktu rehat</b> — tandakan waktu itu sendiri jadi REHAT (cth Waktu 5 = rehat 09:30–10:00, tiada pelajaran disusun di situ); (2) <b>Rehat selepas</b> — rehat sebagai jurang selepas waktu berkenaan, kemudian taip tempoh rehat (minit) — masa mula waktu seterusnya akan dilaraskan automatik. Guru tidak akan clash kerana semakan clash guna <b>masa sebenar</b> (jam:minit), bukan nombor waktu.</p>
     <div class="row" style="margin-bottom:12px"><button class="btn" onclick="applyKpTimes('rendah')">KP2027 Rendah (12 waktu)</button><button class="btn" onclick="applyKpTimes('menengah')">KP2027 Menengah (11 waktu)</button></div>
     <p class="muted">Pratetap KP2027 (Pendidikan Khas, JPN Johor): hari Isnin–Jumaat, rehat selepas Waktu 4 (Set 1 sahaja). Rendah: W4 09:00–09:15 (Pembentukan Karakter), rehat 09:15–09:45. Menengah: W4 09:00–09:30, rehat 09:30–09:50. Masa Selasa–Jumaat Menengah sebenar 15 minit lebih awal — susunan subjek dan guru tetap betul.</p>
     ${s.setWaktu.map((st, si) => `
@@ -913,15 +924,17 @@ const VIEWS = {
         <div><button class="btn sm" onclick="tambahWaktuSet(${si})">+ Tambah waktu</button></div>
         ${si > 0 ? `<div><button class="btn sm danger" onclick="padamSetWaktu(${si})">Padam set</button></div>` : ''}
       </div>
-      <table class="list" style="margin-top:10px"><tr><th>Waktu</th><th>Mula</th><th>Tamat</th><th>Rehat selepas</th><th>Tempoh rehat</th><th></th></tr>
+      <table class="list" style="margin-top:10px"><tr><th>Waktu</th><th>Mula</th><th>Tamat</th><th>Waktu rehat</th><th>Rehat selepas</th><th>Tempoh rehat</th><th></th></tr>
       ${st.times.map((t, i) => {
         const adaRehat = st.breaks.includes(i);
+        const adaWaktuRehat = (st.rehatSlots || []).includes(i);
         const gap = (i < st.times.length - 1) ? jurangMinit(t.e, st.times[i + 1].s) : null;
         return `<tr><td><b>${i + 1}</b></td>
           <td><input type="time" class="t_s" data-set="${si}" data-i="${i}" value="${t.s}" onchange="kemasKiniRehat(${si})"></td>
           <td><input type="time" class="t_e" data-set="${si}" data-i="${i}" value="${t.e}" onchange="kemasKiniRehat(${si})"></td>
-          <td>${i < st.periods - 1 ? `<input type="checkbox" class="t_b" data-set="${si}" data-i="${i}" ${adaRehat ? 'checked' : ''} onchange="kemasKiniRehat(${si})"> <span class="sw_gap" data-set="${si}" data-i="${i}">${gap != null ? gap + ' min' : ''}</span>` : ''}</td>
-          <td>${i < st.periods - 1 ? `<input type="number" class="t_dur" data-set="${si}" data-i="${i}" min="5" max="120" value="${gap != null && gap > 0 ? gap : 30}" style="width:64px" ${adaRehat ? '' : 'disabled'} onchange="setTempohRehat(${si}, ${i}, this.value)"> minit` : ''}</td>
+          <td><input type="checkbox" class="t_r" data-set="${si}" data-i="${i}" ${adaWaktuRehat ? 'checked' : ''} onchange="kemasKiniRehat(${si})" title="Waktu ini sendiri jadi REHAT (tiada pelajaran)"></td>
+          <td>${i < st.periods - 1 ? `<input type="checkbox" class="t_b" data-set="${si}" data-i="${i}" ${adaRehat ? 'checked' : ''} ${adaWaktuRehat ? 'disabled' : ''} onchange="kemasKiniRehat(${si})"> <span class="sw_gap" data-set="${si}" data-i="${i}">${gap != null ? gap + ' min' : ''}</span>` : ''}</td>
+          <td>${i < st.periods - 1 ? `<input type="number" class="t_dur" data-set="${si}" data-i="${i}" min="5" max="120" value="${gap != null && gap > 0 ? gap : 30}" style="width:64px" ${adaRehat && !adaWaktuRehat ? '' : 'disabled'} onchange="setTempohRehat(${si}, ${i}, this.value)"> minit` : ''}</td>
           <td>${st.times.length > 1 ? `<button class="btn sm" onclick="padamWaktuSet(${si}, ${i})" title="Padam waktu ini">×</button>` : ''}</td></tr>`;
       }).join('')}
       </table>
@@ -1221,12 +1234,19 @@ AFTER.relief = () => {
 // v23 — Pembantu Set Waktu Operasi.
 function jurangMinit(a, b) { const x = minitDariMasa(a), y = minitDariMasa(b); return (x == null || y == null) ? null : y - x; }
 function ringkasanRehat(st) {
+  const bahagian = [];
+  // v26 — Waktu rehat (waktu itu sendiri jadi REHAT).
+  (st.rehatSlots || []).forEach(i => {
+    const t = st.times[i];
+    if (t) bahagian.push('Waktu ' + (i + 1) + ' = REHAT (' + t.s + '–' + t.e + ')');
+  });
   const senarai = (st.breaks || []).map(i => {
     const t = st.times[i], n = st.times[i + 1];
     const gap = (t && n) ? jurangMinit(t.e, n.s) : null;
     return 'selepas Waktu ' + (i + 1) + (t && n ? ', ' + t.e + '–' + n.s + ' (' + (gap != null ? gap : '?') + ' min)' : '');
   });
-  return senarai.length ? 'Rehat: ' + senarai.join('; ') + '.' : 'Tiada rehat ditetapkan — tandakan "Rehat selepas" pada waktu berkenaan.';
+  if (senarai.length) bahagian.push('Rehat ' + senarai.join('; '));
+  return bahagian.length ? bahagian.join('; ') + '.' : 'Tiada rehat ditetapkan — tandakan "Waktu rehat" (waktu itu sendiri rehat) atau "Rehat selepas" (jurang selepas waktu) pada waktu berkenaan.';
 }
 function kelasGunaSet(nama) { return DB.classes.filter(c => (c.setWaktu || '') === nama || (!c.setWaktu && nama === 'Waktu Utama')).map(c => c.name); }
 function bacaSetWaktu() {
@@ -1242,11 +1262,12 @@ function bacaSetWaktu() {
       return { s: sEl ? sEl.value : '07:30', e: eEl ? eEl.value : '08:00' };
     });
     const breaks = [...document.querySelectorAll('.t_b[data-set="' + si + '"]:checked')].map(x => +x.dataset.i);
-    set[si] = { nama: (inp.value || '').trim() || (si === 0 ? 'Waktu Utama' : 'Set ' + (si + 1)), periods: times.length, times, breaks };
+    const rehatSlots = [...document.querySelectorAll('.t_r[data-set="' + si + '"]:checked')].map(x => +x.dataset.i);
+    set[si] = { nama: (inp.value || '').trim() || (si === 0 ? 'Waktu Utama' : 'Set ' + (si + 1)), periods: times.length, times, breaks: breaks.filter(x => !rehatSlots.includes(x)), rehatSlots };
   });
   if (!set.length) return DB.settings.setWaktu;
   DB.settings.setWaktu = set.slice(0, 10);
-  DB.settings.periods = set[0].periods; DB.settings.times = set[0].times; DB.settings.breaks = set[0].breaks;
+  DB.settings.periods = set[0].periods; DB.settings.times = set[0].times; DB.settings.breaks = set[0].breaks; DB.settings.rehatSlots = set[0].rehatSlots;
   return DB.settings.setWaktu;
 }
 function kemasKiniRehat(si) {
@@ -1259,16 +1280,20 @@ function kemasKiniRehat(si) {
     return { s: sEl ? sEl.value : '', e: eEl ? eEl.value : '' };
   });
   const breaks = [...document.querySelectorAll('.t_b[data-set="' + si + '"]:checked')].map(x => +x.dataset.i);
+  const rehatSlots = [...document.querySelectorAll('.t_r[data-set="' + si + '"]:checked')].map(x => +x.dataset.i);
   document.querySelectorAll('.t_b[data-set="' + si + '"]').forEach(cb => {
     const i = +cb.dataset.i;
+    // v26 — Waktu yang ditanda sebagai waktu rehat tidak boleh ada "Rehat selepas".
+    if (rehatSlots.includes(i)) { cb.checked = false; cb.disabled = true; }
+    else cb.disabled = false;
     const gapEl = document.querySelector('.sw_gap[data-set="' + si + '"][data-i="' + i + '"]');
     const durEl = document.querySelector('.t_dur[data-set="' + si + '"][data-i="' + i + '"]');
     const gap = (i < times.length - 1) ? jurangMinit(times[i].e, times[i + 1].s) : null;
     if (gapEl) gapEl.textContent = gap != null ? gap + ' min' : '';
-    if (durEl) { durEl.disabled = !cb.checked; if (cb.checked && gap != null && gap > 0) durEl.value = gap; }
+    if (durEl) { durEl.disabled = !cb.checked || rehatSlots.includes(i); if (cb.checked && gap != null && gap > 0) durEl.value = gap; }
   });
   const ringkas = document.querySelector('.sw_ringkas[data-set="' + si + '"]');
-  if (ringkas) ringkas.textContent = ringkasanRehat({ times, breaks });
+  if (ringkas) ringkas.textContent = ringkasanRehat({ times, breaks: breaks.filter(x => !rehatSlots.includes(x)), rehatSlots });
 }
 function setTempohRehat(si, i, minit) {
   // v23 — Tempoh rehat manual: masa mula waktu seterusnya = tamat waktu ini + tempoh.
@@ -1285,7 +1310,7 @@ function tambahSetWaktu() {
   const semua = DB.settings.setWaktu;
   if (semua.length >= 10) return toast('Maksimum 10 set waktu.');
   const asas = semua[0];
-  semua.push({ nama: 'Set ' + (semua.length + 1), periods: asas.periods, times: asas.times.map(t => ({ ...t })), breaks: [...asas.breaks] });
+  semua.push({ nama: 'Set ' + (semua.length + 1), periods: asas.periods, times: asas.times.map(t => ({ ...t })), breaks: [...asas.breaks], rehatSlots: [...(asas.rehatSlots || [])] });
   save(); render(); toast('Set waktu baharu ditambah — ubah nama dan masanya, kemudian Simpan.');
 }
 function padamSetWaktu(si) {
@@ -1311,6 +1336,8 @@ function padamWaktuSet(si, i) {
   const st = DB.settings.setWaktu[si]; if (!st || st.times.length <= 1) return;
   st.times.splice(i, 1);
   st.breaks = st.breaks.filter(b => b !== i).map(b => b > i ? b - 1 : b);
+  // v26 — Waktu rehat: padam dan anjak indeks sama seperti breaks.
+  st.rehatSlots = (st.rehatSlots || []).filter(b => b !== i).map(b => b > i ? b - 1 : b);
   st.periods = st.times.length;
   save(); render();
 }
@@ -1614,7 +1641,13 @@ function checkData() {
   const S = DB.settings, D = S.days.length, P = Math.max(S.periods, ...(S.setWaktu || []).map(s => s.periods || S.periods)), cap = D * P, out = [];
   if (!DB.classes.length) out.push({ lvl: 'err', msg: 'Tiada kelas.' });
   if (!DB.lessons.length) out.push({ lvl: 'err', msg: 'Tiada pelajaran.' });
-  DB.classes.forEach(c => { const u = classUnits(c); const capKelas = D * (setUntukKelas(c.id).periods || P); const avail = capKelas - countOff(c.off); if (u > avail) out.push({ lvl: 'err', msg: `Kelas <b>${esc(c.name)}</b> mempunyai ${u} waktu tetapi hanya ${avail} slot tersedia.` }); });
+  DB.classes.forEach(c => { const u = classUnits(c); const capKelas = D * (setUntukKelas(c.id).periods || P); const avail = capKelas - countOff(c.off) - D * ((setUntukKelas(c.id).rehatSlots || []).length); if (u > avail) out.push({ lvl: 'err', msg: `Kelas <b>${esc(c.name)}</b> mempunyai ${u} waktu tetapi hanya ${avail} slot tersedia.` }); });
+  // v26 — Amaran jika ada kad disusun pada waktu rehat kelas itu.
+  DB.cards.forEach(c => {
+    const l = lessonOf(c.lessonId); if (!l) return;
+    const salah = l.classIds.filter(cid => { const rs = (setUntukKelas(cid).rehatSlots || []); for (let k = 0; k < c.len; k++) if (rs.includes(c.period + k)) return true; return false; });
+    if (salah.length) out.push({ lvl: 'warn', msg: `Kad ${esc(subj(l.subjectId).name)} (${esc(lClasses(l))}) pada ${esc(DB.settings.days[c.day])} waktu ${c.period + 1} bertindih waktu rehat — pindahkan kad itu.` });
+  });
   DB.teachers.forEach(t => {
     const u = sumPeriods(DB.lessons.filter(l => l.teacherIds.includes(t.id)));
     let avail = cap - countOff(t.off);
@@ -1727,13 +1760,19 @@ function paksiMasa() {
 }
 // v23 — Selang rehat (dalam minit) untuk satu kelas, daripada Set Waktu kelas itu.
 // Guru/bilik tiada rehat sendiri (rehat ikut kelas yang diajar), jadi pulangkan [].
+// v26 — Termasuk Waktu Rehat (waktu itu sendiri jadi rehat) sebagai selang masa waktu itu.
 function rehatUntuk(type, id) {
   if (type !== 'class') return [];
   const st = setUntukKelas(id); if (!st || !st.times) return [];
-  return (st.breaks || []).map(i => {
+  const out = (st.breaks || []).map(i => {
     const a = minitDariMasa(st.times[i] && st.times[i].e), b = minitDariMasa(st.times[i + 1] && st.times[i + 1].s);
     return (a != null && b != null && b > a) ? { mula: a, tamat: b } : null;
   }).filter(Boolean);
+  (st.rehatSlots || []).forEach(i => {
+    const a = minitDariMasa(st.times[i] && st.times[i].s), b = minitDariMasa(st.times[i] && st.times[i].e);
+    if (a != null && b != null && b > a) out.push({ mula: a, tamat: b });
+  });
+  return out;
 }
 // Semak clash guru/bilik (masa sebenar bertindih) + pelajaran merentas set.
 function semakClash() {
@@ -1809,6 +1848,11 @@ function conflicts(occ, ctx, lessonId, len, d, p) {
   const stKelas = ctx.setByClass[l.classIds[0]];
   const Pkelas = stKelas ? stKelas.periods : ctx.P;
   if (p < 0 || p + len > Pkelas || d < 0 || d >= ctx.D) return null;
+  // v26 — Waktu rehat: pelajaran tidak boleh disusun pada waktu rehat mana-mana kelasnya.
+  for (const cid of l.classIds) {
+    const rs = (ctx.setByClass[cid] || {}).rehatSlots;
+    if (rs && rs.length) for (let k = 0; k < len; k++) if (rs.includes(p + k)) return null;
+  }
   // Slot terhalang dikira sekali sahaja bagi setiap pelajaran (lebih pantas).
   const bc = ctx._blocked || (ctx._blocked = {});
   let bl = bc[lessonId];
@@ -2104,12 +2148,18 @@ function gridHTML(type, id, interactive) {
   if (type !== 'class' && (S.setWaktu || []).length > 1) return gridHTMLUnion(type, id, interactive);
   const st = type === 'class' ? setUntukKelas(id) : null;
   const times = st ? st.times : S.times, breaks = st ? st.breaks : S.breaks, P = st ? st.periods : S.periods;
+  // v26 — Waktu rehat (waktu itu sendiri jadi REHAT, bukan waktu mengajar).
+  const rehatSlots = st ? (st.rehatSlots || []) : (S.rehatSlots || []);
   const at = {}, more = {}; cards.forEach(c => { const k = c.day + '-' + c.period; if (!at[k]) at[k] = c; else (more[k] = more[k] || []).push(c); });
   Object.keys(more).forEach(k => { const m = more[k].reduce((a, x) => x.len > a.len ? x : a, at[k]); if (m !== at[k]) { more[k] = [at[k], ...more[k].filter(x => x !== m)]; at[k] = m; } });
   const covered = {}; cards.forEach(c => { if (at[c.day + '-' + c.period] !== c) return; for (let k = 1; k < c.len; k++) covered[c.day + '-' + (c.period + k)] = c; });
   const obj = type === 'teacher' ? byId(DB.teachers, id) : type === 'class' ? byId(DB.classes, id) : null;
   let h = `<table class="tt"><tr><th></th>`;
-  times.forEach((tm, p) => { h += `<th>${p + 1}<small>${tm.s}–${tm.e}</small></th>`; if (breaks.includes(p)) h += `<th class="brk"><span>REHAT</span><small>${tm.e}–${times[p + 1].s}</small></th>`; });
+  times.forEach((tm, p) => {
+    // v26 — Waktu rehat: lajur ini sendiri REHAT (masa waktu itu), bukan nombor waktu.
+    if (rehatSlots.includes(p)) { h += `<th class="brk"><span>REHAT</span><small>${tm.s}–${tm.e}</small></th>`; return; }
+    h += `<th>${p + 1}<small>${tm.s}–${tm.e}</small></th>`; if (breaks.includes(p)) h += `<th class="brk"><span>REHAT</span><small>${tm.e}–${times[p + 1].s}</small></th>`;
+  });
   h += '</tr>';
   S.days.forEach((d, di) => {
     h += `<tr><th class="day">${esc(d)}</th>`;
@@ -2117,9 +2167,11 @@ function gridHTML(type, id, interactive) {
     for (let p = 0; p < P; p++) {
       const k = di + '-' + p;
       if (covered[k] && p <= spanEnd) { if (breaks.includes(p) && p === spanEnd) h += `<td class="brk"><span>REHAT</span></td>`; continue; }
+      // v26 — Waktu rehat: sel ini sendiri REHAT (tiada kad, tiada butang blok).
+      if (rehatSlots.includes(p)) { h += `<td class="brk"><span>REHAT</span></td>`; continue; }
       const c = at[k];
       let span = 1;
-      if (c) { spanEnd = p + c.len - 1; span = c.len; for (let q = p; q < spanEnd; q++) if (breaks.includes(q)) span++; }
+      if (c) { spanEnd = p + c.len - 1; span = c.len; for (let q = p; q < spanEnd; q++) if (breaks.includes(q) || rehatSlots.includes(q)) span++; }
       const off = obj && obj.off && obj.off[k];
       h += `<td ${span > 1 ? `colspan="${span}"` : ''} class="${off && !c ? 'off' : ''}${more[k] ? ' multi' : ''}" data-d="${di}" data-p="${p}">`;
       if (c) [c, ...(more[k] || [])].forEach(c => {
@@ -2204,7 +2256,11 @@ function overviewHTML(type, list) {
   let h = '<table class="tt overview"><thead><tr><th class="entity" rowspan="2">' + (type === 'class' ? 'Kelas' : type === 'teacher' ? 'Guru' : 'Bilik') + '</th>';
   S.days.forEach(d => h += `<th colspan="${S.periods + S.breaks.length}" class="day-start">${esc(d.toUpperCase())}</th>`);
   h += '</tr><tr>';
-  S.days.forEach(() => { for (let p=0;p<S.periods;p++) { h += `<th class="${p===0?'day-start':''}" title="${esc(S.times[p]?.s || '')}–${esc(S.times[p]?.e || '')}">${p+1}</th>`; if (S.breaks.includes(p)) h += `<th class="brk" title="Rehat ${esc(S.times[p].e)}–${esc(S.times[p+1].s)}"><span>R</span></th>`; } });
+  S.days.forEach(() => { for (let p=0;p<S.periods;p++) {
+    // v26 — Waktu rehat: pengepala lajur ini REHAT (bukan nombor waktu).
+    if ((S.rehatSlots || []).includes(p)) { h += `<th class="brk" title="Rehat ${esc(S.times[p]?.s || '')}–${esc(S.times[p]?.e || '')}"><span>R</span></th>`; continue; }
+    h += `<th class="${p===0?'day-start':''}" title="${esc(S.times[p]?.s || '')}–${esc(S.times[p]?.e || '')}">${p+1}</th>`; if (S.breaks.includes(p)) h += `<th class="brk" title="Rehat ${esc(S.times[p].e)}–${esc(S.times[p+1].s)}"><span>R</span></th>`;
+  } });
   h += '</tr></thead><tbody>';
   list.forEach(obj => {
     const cards = cardsFor(type,obj.id);
@@ -2212,8 +2268,10 @@ function overviewHTML(type, list) {
     S.days.forEach((day,d) => {
       const active = Array.from({length:S.periods},(_,p) => cards.filter(c => c.day===d && p>=c.period && p<c.period+c.len));
       for(let p=0;p<S.periods;) {
+        // v26 — Waktu rehat: sel ini REHAT (tiada kad).
+        if ((S.rehatSlots || []).includes(p)) { h += '<td class="brk"><span>REHAT</span></td>'; p++; continue; }
         const cs=active[p]; let span=1;
-        if(cs.length) while(p+span<S.periods && !S.breaks.includes(p+span-1) && active[p+span].length===cs.length && active[p+span].every(c=>cs.includes(c))) span++;
+        if(cs.length) while(p+span<S.periods && !S.breaks.includes(p+span-1) && !(S.rehatSlots || []).includes(p+span) && active[p+span].length===cs.length && active[p+span].every(c=>cs.includes(c))) span++;
         const off=obj.off?.[d+'-'+p];
         h += `<td colspan="${span}" class="${p===0?'day-start ':''}${cs.length>1?'multi ':''}${off&&!cs.length?'off':''}" data-d="${d}" data-p="${p}" data-entity="${esc(obj.id)}" data-type="${type}">`;
         cs.forEach(c => {
@@ -2628,20 +2686,23 @@ function buildFromTabs(tabs, log) {
   if (kodFail && !/^[A-Z0-9]{3,10}$/.test(kodFail)) throw new Error('Kod sekolah dalam tab Sekolah tidak sah — guna huruf besar dan digit sahaja (cth ABC1234).');
   // v13 — Tab Masa (Waktu/Mula/Tamat): masa setiap waktu + rehat dikesan dari
   // jurang antara waktu (tamat W4 09:15, mula W5 09:45 = rehat selepas W4).
+  // v26 — Lajur pilihan "Rehat" (YA) = waktu itu sendiri jadi REHAT.
   const tMasa = table(T('Masa'), ['Waktu', 'Mula', 'Tamat']);
-  let masaTimes = null, masaBreaks = null;
+  let masaTimes = null, masaBreaks = null, masaRehatSlots = null;
   if (tMasa) {
-    const mm = {};
-    tMasa.rows.forEach(r => { const w = parseInt(tMasa.get(r, 'Waktu')); const a = tMasa.get(r, 'Mula'), b = tMasa.get(r, 'Tamat'); if (!isNaN(w) && a && b) mm[w] = { s: a, e: b }; });
+    const mm = {}; const rs = [];
+    tMasa.rows.forEach(r => { const w = parseInt(tMasa.get(r, 'Waktu')); const a = tMasa.get(r, 'Mula'), b = tMasa.get(r, 'Tamat'); if (!isNaN(w) && a && b) mm[w] = { s: a, e: b }; if (!isNaN(w) && ['1', 'YA', 'YES', 'TRUE', '✓', 'X'].includes(String(tMasa.get(r, 'Rehat') || '').trim().toUpperCase())) rs.push(w - 1); });
     if (Object.keys(mm).length === P) {
       masaTimes = []; for (let i = 1; i <= P; i++) masaTimes.push(mm[i]);
+      masaRehatSlots = rs.filter(x => x >= 0 && x < P);
       const toMin = t => { const m = /^(\d{1,2}):(\d{2})/.exec(t); return m ? (+m[1]) * 60 + (+m[2]) : null; };
       masaBreaks = [];
-      for (let i = 0; i < P - 1; i++) { const e = toMin(masaTimes[i].e), s = toMin(masaTimes[i + 1].s); if (e != null && s != null && s > e) masaBreaks.push(i); }
+      for (let i = 0; i < P - 1; i++) { const e = toMin(masaTimes[i].e), s = toMin(masaTimes[i + 1].s); if (e != null && s != null && s > e && !masaRehatSlots.includes(i)) masaBreaks.push(i); }
     }
   }
   // v23 — Tab SetWaktu (Set/Waktu/Mula/Tamat/Rehat Selepas): set waktu
   // tambahan (Set 2-10). Set 1 (Waktu Utama) datang dari tab Masa.
+  // v26 — Lajur pilihan "Rehat" (YA) = waktu itu sendiri jadi REHAT.
   const tSet = table(T('SetWaktu'), ['Set', 'Waktu', 'Mula', 'Tamat']);
   const setTambahan = [];
   if (tSet) {
@@ -2650,10 +2711,12 @@ function buildFromTabs(tabs, log) {
       const nm = (tSet.get(r, 'Set') || '').trim(); if (!nm || /^WAKTU UTAMA$/i.test(nm)) return;
       const w = parseInt(tSet.get(r, 'Waktu')); const a = tSet.get(r, 'Mula'), b = tSet.get(r, 'Tamat');
       if (isNaN(w) || !a || !b) return;
-      const st = bySet[nm] = bySet[nm] || { nama: nm, times: {}, breaks: [] };
+      const st = bySet[nm] = bySet[nm] || { nama: nm, times: {}, breaks: [], rehatSlots: [] };
       st.times[w] = { s: a, e: b };
       const rh = String(tSet.get(r, 'Rehat Selepas') || '').trim().toUpperCase();
       if (['1', 'YA', 'YES', 'TRUE', '✓', 'X'].includes(rh)) st.breaks.push(w - 1);
+      const rr = String(tSet.get(r, 'Rehat') || '').trim().toUpperCase();
+      if (['1', 'YA', 'YES', 'TRUE', '✓', 'X'].includes(rr)) st.rehatSlots.push(w - 1);
     });
     Object.values(bySet).forEach(st => {
       const idx = Object.keys(st.times).map(Number).sort((a, b) => a - b);
@@ -2662,8 +2725,9 @@ function buildFromTabs(tabs, log) {
       for (let i = 1; i <= n; i++) times.push(st.times[i] || { s: '07:30', e: '08:00' });
       const keMin = t => { const m = /^(\d{1,2}):(\d{2})/.exec(t); return m ? (+m[1]) * 60 + (+m[2]) : null; };
       // Rehat hanya sah jika ada jurang masa selepas waktu itu (elak rehat 0 minit).
-      const breaks = st.breaks.filter(i => i >= 0 && i < n - 1 && keMin(times[i].e) != null && keMin(times[i + 1].s) != null && keMin(times[i + 1].s) > keMin(times[i].e));
-      if (n) setTambahan.push({ nama: st.nama, periods: n, times, breaks });
+      const breaks = st.breaks.filter(i => i >= 0 && i < n - 1 && !st.rehatSlots.includes(i) && keMin(times[i].e) != null && keMin(times[i + 1].s) != null && keMin(times[i + 1].s) > keMin(times[i].e));
+      const rehatSlots = st.rehatSlots.filter(i => i >= 0 && i < n);
+      if (n) setTambahan.push({ nama: st.nama, periods: n, times, breaks, rehatSlots });
     });
   }
   // v13 — Tab Sesi (Sesi/Kelas/Waktu/Mula/Tamat): kumpulan kelas + masa setiap sesi.
@@ -2686,9 +2750,10 @@ function buildFromTabs(tabs, log) {
     kodSekolah: kodFail || old.kodSekolah, namaSekolah: metaSek['Nama Sekolah'] || old.namaSekolah, jenisSekolah: metaSek['Jenis'] || old.jenisSekolah,
     sessions: sessions.length ? sessions : old.sessions,
     times: masaTimes || (old.periods === P && old.times.length === P ? old.times : defaultTimes(P)),
-    breaks: masaBreaks !== null ? masaBreaks : (old.periods === P ? old.breaks : []) });
+    breaks: masaBreaks !== null ? masaBreaks : (old.periods === P ? old.breaks : []),
+    rehatSlots: masaRehatSlots !== null ? masaRehatSlots : (old.periods === P ? (old.rehatSlots || []) : []) });
   // v23 — Set Waktu: Set 1 dari tab Masa + set tambahan dari tab SetWaktu.
-  d.settings.setWaktu = [{ nama: 'Waktu Utama', periods: d.settings.periods, times: d.settings.times, breaks: d.settings.breaks }, ...setTambahan];
+  d.settings.setWaktu = [{ nama: 'Waktu Utama', periods: d.settings.periods, times: d.settings.times, breaks: d.settings.breaks, rehatSlots: d.settings.rehatSlots }, ...setTambahan];
 
   // keep previous colours when re-syncing
   const oldColor = {}; [...DB.subjects, ...DB.teachers].forEach(x => oldColor[up(x.name)] = x.color);
@@ -2747,11 +2812,13 @@ function buildFromTabs(tabs, log) {
       const mxB = Math.min(4, Math.max(mnB, +l.maxBlok || +l.len || 1));
       // v25 — Kad TIDAK boleh merentasi rehat: blok mesti berhenti sebelum rehat.
       const adaRehatSelepas = q => l.classIds.some(cid => (setUntukKelasD(cid).breaks || []).includes(q));
+      // v26 — Waktu rehat: tiada kad boleh disusun pada waktu rehat kelas ini.
+      const bukanWaktuRehat = q => !l.classIds.some(cid => (setUntukKelasD(cid).rehatSlots || []).includes(q));
       const first = l.classIds[0];
       for (let di = 0; di < days.length && remaining[l.id] > 0; di++) {
         let p = 0;
         while (p < P && remaining[l.id] > 0) {
-          const free = q => l.classIds.every(c => slots[c] && slots[c].has(di + '|' + q) && !isUsed(c, di, q, l.group));
+          const free = q => bukanWaktuRehat(q) && l.classIds.every(c => slots[c] && slots[c].has(di + '|' + q) && !isUsed(c, di, q, l.group));
           if (!free(p)) { p++; continue; }
           let run = 1; while (p + run < P && run < mxB && free(p + run) && !adaRehatSelepas(p + run - 1)) run++;
           // only accept a run shorter than minBlok if it is a genuine (isolated) leftover
@@ -2769,9 +2836,11 @@ function buildFromTabs(tabs, log) {
     ordered.forEach(l => {
       const mxB2 = Math.min(4, Math.max(1, +l.maxBlok || +l.len || 1));
       const adaRehatSelepas2 = q => l.classIds.some(cid => (setUntukKelasD(cid).breaks || []).includes(q));
+      // v26 — Waktu rehat: tiada kad boleh disusun pada waktu rehat kelas ini.
+      const bukanWaktuRehat2 = q => !l.classIds.some(cid => (setUntukKelasD(cid).rehatSlots || []).includes(q));
       for (let di = 0; di < days.length && remaining[l.id] > 0; di++) for (let p = 0; p < P && remaining[l.id] > 0; p++) {
-        if (!l.classIds.every(c => slots[c] && slots[c].has(di + '|' + p) && !isUsed(c, di, p, l.group))) continue;
-        let run = 1; while (p + run < P && run < mxB2 && l.classIds.every(c => slots[c].has(di + '|' + (p + run)) && !isUsed(c, di, p + run, l.group)) && !adaRehatSelepas2(p + run - 1)) run++;
+        if (!bukanWaktuRehat2(p) || !l.classIds.every(c => slots[c] && slots[c].has(di + '|' + p) && !isUsed(c, di, p, l.group))) continue;
+        let run = 1; while (p + run < P && run < mxB2 && bukanWaktuRehat2(p + run) && l.classIds.every(c => slots[c].has(di + '|' + (p + run)) && !isUsed(c, di, p + run, l.group)) && !adaRehatSelepas2(p + run - 1)) run++;
         for (let q = p; q < p + run; q++) l.classIds.forEach(c => markUsed(c, di, q, l.group));
         d.cards.push({ lessonId: l.id, day: di, period: p, len: run, locked: true }); remaining[l.id]--; placedCount += run; p += run - 1;
       }
