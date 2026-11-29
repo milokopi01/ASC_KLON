@@ -1,5 +1,13 @@
 /**
- * Digital Timetable + Relief — Google Apps Script (Code.gs) — v18
+ * Digital Timetable + Relief — Google Apps Script (Code.gs) — v22
+ * v22 — Fail format Google Sheet: tindakan restorePengguna (akaun dari tab
+ * _PENGGUNA, hash/salt ditulis semula as-is, Master Admin sahaja).
+ * v21 — Satu tab setiap sekolah (audit: semua tulis hanya ke tab kod sekolah);
+ * tindakan baharu senaraiTab (Master Admin sahaja) untuk semak struktur Sheet.
+ * v20 — Fail gabungan: tindakan seedPengguna (akaun dari tab _PENGGUNA,
+ * Master Admin sahaja, kata laluan di-hash di sini).
+ * v19 — URL Web App baharu ditanam di baris ke-5 index.html (WEB_APP_URL);
+ * baiki mesej LOGIN_DIPERLUKAN (ada ':' di depan kerana slice salah).
  * v18 — Daftar/Log Masuk: semua pengguna mesti daftar (Nama, Emel, Kata Laluan,
  * Kod Sekolah) dan log masuk sebelum guna app; Master Admin hanya kata laluan
  * 202020. Akaun disimpan dalam tab _PENGGUNA (hash SHA-256 + salt, token 30 hari).
@@ -342,7 +350,7 @@ function doGet(e) {
     }
   } catch (err) {
     var m = String(err && err.message || err);
-    if (m.indexOf('LOGIN_DIPERLUKAN:') === 0) out = { ok: false, code: 'LOGIN_DIPERLUKAN', error: m.slice(16).trim() };
+    if (m.indexOf('LOGIN_DIPERLUKAN:') === 0) out = { ok: false, code: 'LOGIN_DIPERLUKAN', error: m.slice(17).trim() };
     else out = { ok: false, error: m };
   }
   var json = JSON.stringify(out);
@@ -471,11 +479,87 @@ function doPost(e) {
           names.push(nm);
         });
         out = { ok: true, bahagian: names };
+      } else if (body.action === 'seedPengguna') {
+        // v20 — Seed akaun pengguna daripada fail gabungan (tab _PENGGUNA).
+        // Master Admin sahaja + kata laluan admin. Kata laluan ditaip sebagai
+        // teks jelas dalam Excel; di-hash (SHA-256 + salt) di sini sahaja.
+        if (user.peranan !== 'master') throw new Error('Seed akaun hanya untuk Master Admin.');
+        if (!isAdmin) throw new Error('Seed akaun perlukan kata laluan admin.');
+        var rows = body.rows || [];
+        var tambah = 0, kemas = 0;
+        rows.forEach(function (r) {
+          var nama = String(r[0] || '').trim();
+          var emel = String(r[1] || '').toLowerCase().trim();
+          var pass = String(r[2] || '');
+          var kodA = normKod_(r[3]);
+          var peranan = String(r[4] || 'guru').trim().toLowerCase();
+          // Emel master 'master@admin' tiada titik domain — benarkan khas.
+        var emelOk = emel === 'master@admin' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emel);
+        if (!nama || !emelOk) return; // baris tidak sah — langkau
+          if (pass.length < 6) return; // kata laluan mesti >= 6 aksara
+          if (peranan !== 'master' && peranan !== 'guru') peranan = 'guru';
+          if (peranan !== 'master' && !findSchool_(ss, kodA) && !DEMO_KODS[kodA]) return; // kod akaun guru mesti sekolah berdaftar atau kod contoh
+          var ada = cariPengguna_(ss, emel);
+          var salt = buatSalt_();
+          var hash = sha256Hex_(salt + ':' + pass);
+          if (ada) {
+            ada.nama = nama; ada.hash = hash; ada.salt = salt; ada.kod = kodA; ada.peranan = peranan;
+            tulisPengguna_(ss, ada); kemas++;
+          } else {
+            usersSheet_(ss).appendRow([nama, emel, hash, salt, kodA, peranan, new Date().toISOString().slice(0, 10), '', '']);
+            tambah++;
+          }
+        });
+        out = { ok: true, tambah: tambah, kemasKini: kemas };
+      } else if (body.action === 'senaraiTab') {
+        // v21 — Senarai SEMUA tab dalam Sheet (Master Admin sahaja) untuk sahkan
+        // setiap sekolah hanya SATU tab (dinamakan kod sekolah). Semua data
+        // sekolah (subjek, jadual, Relief, keadaan app) ialah BARIS dalam tab
+        // itu — bukan tab berasingan. 'lain' = tab bukan sekolah (cth tab lama
+        // v11/v12) yang boleh dipadam manual selepas data disahkan.
+        if (user.peranan !== 'master') throw new Error('Senarai tab hanya untuk Master Admin.');
+        var semua = ss.getSheets().map(function (sh) {
+          var nm = sh.getName();
+          var jenis = nm === REGISTRY_TAB ? 'daftar' : nm === USERS_TAB ? 'pengguna' : (findSchool_(ss, nm) || DEMO_KODS[nm]) ? 'sekolah' : 'lain';
+          return { nama: nm, baris: sh.getLastRow(), jenis: jenis };
+        });
+        out = { ok: true, tab: semua };
+      } else if (body.action === 'restorePengguna') {
+        // v22 — Pulihkan akaun dari fail format Google Sheet (tab _PENGGUNA).
+        // Hash/salt ditulis semula AS-IS (bukan di-hash semula) — kata laluan
+        // asal kekal berfungsi. Token lama TIDAK dipulihkan (log masuk baharu
+        // akan jana token baharu). Master Admin sahaja + kata laluan admin.
+        if (user.peranan !== 'master') throw new Error('Pulihkan akaun hanya untuk Master Admin.');
+        if (!isAdmin) throw new Error('Pulihkan akaun perlukan kata laluan admin.');
+        var rows = body.rows || [];
+        var tambah = 0, kemas = 0;
+        rows.forEach(function (r) {
+          var nama = String(r[0] || '').trim();
+          var emel = String(r[1] || '').toLowerCase().trim();
+          var hash = String(r[2] || '').trim();
+          var salt = String(r[3] || '').trim();
+          var kodA = normKod_(r[4]);
+          var peranan = String(r[5] || 'guru').trim().toLowerCase();
+          var emelOk = emel === 'master@admin' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emel);
+          if (!nama || !emelOk) return; // baris tidak sah — langkau
+          if (!/^[0-9a-f]{64}$/.test(hash) || !salt) return; // hash mesti SHA-256 hex
+          if (peranan !== 'master' && peranan !== 'guru') peranan = 'guru';
+          if (peranan !== 'master' && !findSchool_(ss, kodA) && !DEMO_KODS[kodA]) return;
+          var ada = cariPengguna_(ss, emel);
+          if (ada) {
+            ada.nama = nama; ada.hash = hash; ada.salt = salt; ada.kod = kodA; ada.peranan = peranan;
+            tulisPengguna_(ss, ada); kemas++;
+          } else {
+            usersSheet_(ss).appendRow([nama, emel, hash, salt, kodA, peranan, String(r[6] || new Date().toISOString().slice(0, 10)), '', '']);
+            tambah++;
+          }
+        });
+        out = { ok: true, tambah: tambah, kemasKini: kemas };
       } else throw new Error('Arahan tidak dikenali: ' + body.action);
     } finally { lock.releaseLock(); }
   } catch (err) {
     var m = String(err && err.message || err);
-    if (m.indexOf('LOGIN_DIPERLUKAN:') === 0) out = { ok: false, code: 'LOGIN_DIPERLUKAN', error: m.slice(16).trim() };
+    if (m.indexOf('LOGIN_DIPERLUKAN:') === 0) out = { ok: false, code: 'LOGIN_DIPERLUKAN', error: m.slice(17).trim() };
     else out = { ok: false, error: m };
   }
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);

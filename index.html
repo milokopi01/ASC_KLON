@@ -2,6 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -511,7 +512,7 @@ else root.ReliefEngine=api;
    off    = { "d-p": true }  (teacher / class / subject)
    ========================================================= */
 const KEY = 'digital-timetable-data-v2';
-const DEFAULT_API = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec'; // v17 — SATU URL tetap untuk semua pengguna (deployment Naim 2026-11-29). Tiada tetapan URL dalam app.
+const DEFAULT_API = WEB_APP_URL; // v19 — URL ditanam di baris ke-5 index.html (WEB_APP_URL). Satu URL tetap untuk semua pengguna.
 const PALETTE = ['#f59e0b','#22d3ee','#34d399','#f472b6','#a3e635','#fb923c','#60a5fa','#facc15','#f87171','#2dd4bf','#c084fc','#fda4af','#93c5fd','#86efac','#fcd34d','#67e8f9','#fdba74','#bef264','#a5b4fc','#f9a8d4'];
 const ALL_DAYS = ['Ahad','Isnin','Selasa','Rabu','Khamis','Jumaat','Sabtu'];
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -839,8 +840,7 @@ const VIEWS = {
     `<div class="card hero"><h3>🏫 Sekolah semasa: ${esc(S.namaSekolah || S.school || '—')} (${esc(S.kodSekolah || '—')})</h3>
       <p class="muted">Semua baca/tulis di halaman ini hanya untuk kod sekolah di atas. Sekolah lain dalam Google Sheet yang sama tidak terjejas. <button class="btn sm" onclick="tukarSekolah()">Tukar sekolah</button></p>
       <h3>🔗 Google Sheet (satu untuk semua sekolah)</h3>
-      <p class="muted">Semua pengguna membaca dari SATU Google Sheet yang sama melalui Apps Script di bawah. URL ini tetap dan tidak boleh diubah dalam app.</p>
-      <div style="word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px;font-size:12px">${esc(DEFAULT_API)}</div>
+      <p class="muted">Semua sekolah di Malaysia membaca dari satu Google Sheet yang sama.</p>
       <div style="margin-top:10px"><label style="text-transform:none;font-size:14px;color:var(--text);display:flex;gap:8px;align-items:center"><input type="checkbox" id="g_auto" ${S.autoSync ? 'checked' : ''}> Segerak automatik setiap kali aplikasi dibuka (jika ada internet)</label></div>
       <details style="margin-top:10px"><summary class="muted" style="cursor:pointer">Tetapan lanjut</summary>
         <label style="margin-top:10px">Nama tab subjek tambahan (satu setiap baris)</label>
@@ -861,6 +861,10 @@ const VIEWS = {
       <button class="btn" onclick="downloadSheetXlsx()">⬇ Muat turun data sekolah ini (.xlsx)</button>
       <button class="btn" onclick="migrasiSekolah()">↩ Migrasi data lama (v11/v12)</button></div>
       <div class="progress"><i id="s_bar"></i></div><div id="s_log" class="muted" style="margin-top:10px;font-size:13px"></div></div>
+    ${isMaster() ? `<div class="card"><h3>📑 Struktur Google Sheet — setiap sekolah satu tab</h3>
+      <p class="muted">Setiap sekolah disimpan dalam <b>SATU tab sahaja</b> (dinamakan kod sekolah, cth ABC1234). Semua data sekolah itu — subjek, jadual, Relief, keadaan app — ialah <b>baris</b> dalam tab itu, bukan tab berasingan. Tab <b>_SEKOLAH</b> = daftar sekolah, <b>_PENGGUNA</b> = akaun pengguna.</p>
+      <div class="row" style="margin-top:10px"><button class="btn" onclick="semakSenaraiTab()">📋 Semak senarai tab</button></div>
+      <div id="tabList" class="muted" style="margin-top:10px;font-size:13px"></div></div>` : ''}
     <div class="card"><h3>📄 Atau muat naik fail Excel (.xlsx)</h3><p class="muted">Fail Excel format gabungan (Jadual + Relief) juga boleh dibuka terus tanpa Google Sheet — kod sekolah dibaca dari tab Sekolah.</p>
       <input type="file" id="xlsxIn" accept=".xlsx,.xls"><div id="x_log" class="muted" style="margin-top:10px;font-size:13px"></div></div>
     <div class="card"><h3>Tab yang dibaca</h3><p class="muted" style="font-size:13px"><b>Sekolah</b> (kod + nama sekolah), <b>Subjects</b>, <b>Classes</b>, <b>Classrooms</b>, <b>Teachers</b>, <b>Lessons</b>, <b>Available teachers</b> (guru free — untuk Relief), <b>Masa</b> (masa setiap waktu + rehat automatik), <b>Sesi</b> (kumpulan kelas + masa setiap sesi), tab jadual setiap subjek (nama penuh, cth <b>Bahasa Melayu.</b>) yang mengandungi Day / Lesson / kelas, serta <b>Relief_Freeze</b> dan <b>Relief_Rekod</b>. Waktu yang tiada dalam tab subjek boleh dilengkapkan dengan butang <b>Jana</b>.</p></div>`;
@@ -2302,6 +2306,95 @@ function buildFromTabs(tabs, log) {
   log(`✔ ${Object.keys(placements).length} tab jadual subjek dibaca · ${placedCount}/${totalPeriods} waktu disusun dari sheet${unmatched ? ` · ${unmatched} kelas tidak dikenali` : ''}`);
   return { d, placedCount, totalPeriods };
 }
+/* =========================================================
+   FAIL GABUNGAN (v20) — SATU fail Excel untuk kedua-dua sekolah contoh
+   (ABC1234 Rendah + CBA1234 Menengah) + tab _PENGGUNA (akaun).
+   Format: tab Sekolah = jadual senarai sekolah (Kod Sekolah | Nama Sekolah
+   | Jenis | ...); tab setiap sekolah diawali KOD_ (cth ABC1234_Subjects);
+   tab penempatan guna kod pendek subjek (cth ABC1234_PIPM). App pecahkan
+   fail ini ikut kod dan hantar setiap sekolah ke tabnya sendiri dalam
+   Google Sheet. App HANYA membaca melalui Google Sheet.
+   ========================================================= */
+function isFailGabungan(tabs) {
+  const sek = tabs['Sekolah'];
+  if (!sek || !sek.length) return false;
+  const h0 = String(sek[0][0] || '').trim().toUpperCase();
+  const h1 = String(sek[0][1] || '').trim().toUpperCase();
+  return h0 === 'KOD SEKOLAH' && h1 === 'NAMA SEKOLAH';
+}
+function pecahFailGabungan(tabs) {
+  // Baca senarai sekolah dari tab Sekolah (ikut nama lajur, bukan indeks).
+  const hdr = (tabs['Sekolah'][0] || []).map(c => String(c || '').trim().toUpperCase());
+  const col = nm => hdr.indexOf(nm);
+  const iKod = col('KOD SEKOLAH'), iNama = col('NAMA SEKOLAH'), iJenis = col('JENIS'), iTahun = col('TAHUN');
+  const sekolah = tabs['Sekolah'].slice(1).map(r => ({
+    kod: normKod(r[iKod]), nama: String(r[iNama] || '').trim(),
+    jenis: String(iJenis >= 0 ? r[iJenis] || '' : '').trim(),
+    tahun: String(iTahun >= 0 ? r[iTahun] || '' : '').trim()
+  })).filter(x => x.kod);
+  const META_GB = ['SUBJECTS', 'CLASSES', 'CLASSROOMS', 'TEACHERS', 'LESSONS', 'AVAILABLE TEACHERS', 'MASA', 'SESI', 'RELIEF_FREEZE', 'RELIEF_REKOD', 'SEMAKAN', 'SEKOLAH', 'PANDUAN', '_PENGGUNA'];
+  const hasil = sekolah.map(x => {
+    const m = {};
+    Object.keys(tabs).forEach(n => {
+      const pfx = x.kod + '_';
+      if (n.toUpperCase().startsWith(pfx)) m[n.slice(pfx.length)] = tabs[n];
+    });
+    // Sekolah (format kunci-nilai) disintesis daripada baris jadual.
+    m['Sekolah'] = [['Medan', 'Nilai'], ['Kod Sekolah', x.kod], ['Nama Sekolah', x.nama], ['Jenis', x.jenis], ['Tahun', x.tahun]];
+    if (tabs['PANDUAN']) m['PANDUAN'] = tabs['PANDUAN'];
+    // Tab penempatan guna kod pendek — namakan semula ikut nama penuh subjek.
+    const tSub = table(m['Subjects'] || null, ['Subject', 'Short']);
+    const petaKod = {};
+    if (tSub) tSub.rows.forEach(r => { const sh = tSub.get(r, 'Short'), nm = tSub.get(r, 'Subject'); if (sh && nm) petaKod[up(sh)] = nm; });
+    Object.keys(m).forEach(n => {
+      const penuh = petaKod[up(n)];
+      if (penuh && !META_GB.includes(up(n)) && up(n) !== up(penuh)) { m[penuh] = m[n]; delete m[n]; }
+    });
+    return { kod: x.kod, nama: x.nama, jenis: x.jenis, tahun: x.tahun, tabs: m };
+  });
+  const pengguna = tabs['_PENGGUNA'] ? tabs['_PENGGUNA'].slice(1).filter(r => String(r[1] || '').trim()) : null;
+  return { sekolah: hasil, pengguna };
+}
+/* =========================================================
+   FAIL FORMAT GOOGLE SHEET (v22) — data untuk Google Sheet sahaja.
+   Bentuknya BERBEZA dari fail backup/contoh: satu tab setiap sekolah
+   (dinamakan kod sekolah), isinya baris [Bahagian, Data (JSON)] — sama
+   seperti yang disimpan dalam Sheet. Tab _SEKOLAH = daftar sekolah,
+   _PENGGUNA = akaun (hash, bukan kata laluan teks jelas). Fail ini boleh
+   di-import terus dalam Google Sheets (File > Import) ATAU dimuat naik
+   melalui app (butang "Muat naik Excel baharu") — app akan pulihkan
+   bahagian terus ke tab sekolah masing-masing. Fail backup pengguna
+   (format contoh Rendah/Menengah: Subjects/Lessons/tab penempatan)
+   TIDAK digunakan di sini.
+   ========================================================= */
+function isFailFormatSheet(tabs) {
+  // Tab _SEKOLAH, atau mana-mana tab yang baris pertamanya
+  // ['Bahagian', 'Data (JSON)'] (tab sekolah format Sheet).
+  if (tabs['_SEKOLAH']) return true;
+  return Object.keys(tabs).some(n => {
+    const r = tabs[n];
+    return r && r.length && String(r[0][0] || '').trim().toUpperCase() === 'BAHAGIAN';
+  });
+}
+function bahagianDariTabSheet(rows) {
+  // rows = baris tab sekolah format Sheet — pulangkan {namaBahagian: rows},
+  // cantum semula pecahan #n (sama seperti readParts_ di server).
+  const keping = {}, tunggal = {};
+  (rows || []).slice(1).forEach(r => {
+    const nama = String(r[0] || '').trim(), json = String(r[1] || '');
+    if (!nama) return;
+    const m = nama.match(/^(.*)#(\d+)$/);
+    if (m) { (keping[m[1]] = keping[m[1]] || {})[parseInt(m[2], 10)] = json; }
+    else tunggal[nama] = json;
+  });
+  const tabs = {};
+  Object.keys(tunggal).forEach(k => { try { tabs[k] = JSON.parse(tunggal[k]); } catch (e) { tabs[k] = null; } });
+  Object.keys(keping).forEach(k => {
+    const gabung = Object.keys(keping[k]).sort((a, b) => a - b).map(n => keping[k][n]).join('');
+    try { tabs[k] = JSON.parse(gabung); } catch (e) { tabs[k] = null; }
+  });
+  return tabs;
+}
 function applyImport(res, log) {
   if (generating) throw new Error('Hentikan penjana sebelum memuatkan data baharu.');
   // v13 — Status harian Relief diurus dalam app, bukan fail: kekalkan status
@@ -2561,6 +2654,131 @@ async function clearSheetData() {
   catch (e) { log('✖ ' + e.message); }
 }
 let uploadingSheet = false;
+// Hantar satu set bahagian (satu sekolah) ke Google Sheet — satu bahagian
+// setiap panggilan (v11). base/span = julat bar kemajuan untuk set ini.
+async function hantarBahagianKeSheet(tabsMap, kod, log, setBar, t0, base, span) {
+  const names = Object.keys(tabsMap);
+  await sheetPost({ action: 'beginReplace', kod }); setBar(base);
+  for (let i = 0; i < names.length; i++) {
+    const n = names[i];
+    const elapsed = (Date.now() - t0) / 1000, frac = i / names.length;
+    const eta = frac > 0.05 ? Math.round(elapsed / frac * (1 - frac)) : 0;
+    log('⏳ Menghantar bahagian ' + (i + 1) + '/' + names.length + ' — ' + kod + ' / ' + n + ' (' + tabsMap[n].length + ' baris)' + (eta ? ' · lebih kurang ' + eta + 's lagi' : ''));
+    setBar(Math.round(base + frac * span * 0.93));
+    let ok = false, lastErr = null;
+    for (let attempt = 1; attempt <= 2 && !ok; attempt++) {
+      try { await sheetPost({ action: 'savePart', kod, bahagian: n, rows: tabsMap[n] }); ok = true; }
+      catch (e) { lastErr = e; if (attempt < 2) await yieldUI(); }
+    }
+    if (!ok) throw new Error('Gagal pada bahagian "' + kod + ' / ' + n + '": ' + (lastErr && lastErr.message || lastErr));
+    await yieldUI();
+  }
+  const j = await sheetPost({ action: 'finishReplace', kod }); setBar(base + span);
+  return j.bahagian;
+}
+async function muatNaikFailGabungan(tabs, file, log, setBar, t0) {
+  if (!isMaster()) throw new Error('Fail gabungan (sekolah contoh + akaun) hanya boleh dimuat naik oleh Master Admin.');
+  const gb = pecahFailGabungan(tabs);
+  if (!gb.sekolah.length) throw new Error('Fail gabungan tiada sekolah — semak tab Sekolah.');
+  // v20 — Fail gabungan HANYA untuk sekolah contoh (ABC1234/CBA1234).
+  for (const x of gb.sekolah) if (!isDemoKod(x.kod)) throw new Error('Fail gabungan hanya untuk sekolah contoh (ABC1234/CBA1234) — kod ' + x.kod + ' bukan kod contoh.');
+  const senarai = gb.sekolah.map(x => x.kod + ' (' + x.nama + ')').join(' + ');
+  const adaAkaun = gb.pengguna ? gb.pengguna.length + ' akaun pengguna' : 'tiada akaun';
+  if (!confirm('Gantikan data sekolah contoh ' + senarai + ' dalam Google Sheet dengan fail ' + file.name + '? ' + adaAkaun + ' akan di-seed ke dalam Sheet. Sekolah lain tidak terjejas.')) return;
+  const totalBahagian = gb.sekolah.reduce((a, x) => a + Object.keys(x.tabs).length, 0);
+  log('⏳ Fail gabungan: ' + gb.sekolah.length + ' sekolah · ' + totalBahagian + ' bahagian · ' + adaAkaun + ' — mula menghantar ...');
+  const dbLama = DB; let bahagian = 0;
+  suppressPush = true;
+  try {
+    for (let i = 0; i < gb.sekolah.length; i++) {
+      const x = gb.sekolah[i];
+      const base = 20 + Math.round(i / gb.sekolah.length * 62), span = Math.round(62 / gb.sekolah.length);
+      const n = await hantarBahagianKeSheet(x.tabs, x.kod, log, setBar, t0, base, span);
+      bahagian += n;
+      log('✓ ' + x.kod + ': ' + n + ' bahagian dimasukkan.');
+    }
+    if (gb.pengguna) {
+      log('⏳ Menghantar ' + gb.pengguna.length + ' akaun pengguna ...'); setBar(88);
+      const j = await sheetPost({ action: 'seedPengguna', kod: gb.sekolah[0].kod, rows: gb.pengguna });
+      log('✓ Akaun: ' + j.tambah + ' baharu · ' + j.kemasKini + ' dikemas kini.');
+    }
+    // Bina jadual tempatan daripada sekolah yang sedang dibuka (atau pertama).
+    const blogLines = []; const blog = m => { blogLines.push(m); if ($('#s_log')) $('#s_log').innerHTML = blogLines.map(esc).join('<br>'); };
+    const sasaran = gb.sekolah.find(x => x.kod === DB.settings.kodSekolah) || gb.sekolah[0];
+    DB = blank(); // seed contoh: import bersih (v16) — data sekolah lama tidak digabung
+    const res = buildFromTabs(sasaran.tabs, blog);
+    res.d.settings.autoSync = dbLama.settings.autoSync; res.d.settings.extraTabs = dbLama.settings.extraTabs;
+    applyImport(res, blog);
+    schedulePush();
+    setBar(100);
+    log('✓ Siap — ' + bahagian + ' bahagian · ' + gb.sekolah.length + ' sekolah contoh' + (gb.pengguna ? ' · akaun di-seed' : '') + ' · ' + Math.round((Date.now() - t0) / 1000) + 's.');
+    toast('Fail gabungan dimasukkan ke Google Sheet.');
+    setTimeout(() => go('view'), 900);
+  } catch (e) { DB = dbLama; normalize(); throw e; } finally { suppressPush = false; }
+}
+async function semakSenaraiTab() {
+  const el = $('#tabList'); if (!el) return;
+  el.textContent = '⏳ Menyemak senarai tab ...';
+  try {
+    // v21 — kod ABC1234 hanya kunci laluan (tindakan ini senaraikan SEMUA tab).
+    const j = await sheetPost({ action: 'senaraiTab', kod: 'ABC1234' });
+    const tabs = j.tab || [];
+    const bilSekolah = tabs.filter(t => t.jenis === 'sekolah').length;
+    const lain = tabs.filter(t => t.jenis === 'lain');
+    const label = { sekolah: '🏫 sekolah', daftar: '📋 daftar', pengguna: '👤 akaun', lain: '⚠ lain' };
+    el.innerHTML = '<b>' + tabs.length + ' tab keseluruhan · ' + bilSekolah + ' tab sekolah (satu setiap sekolah)</b><br>' +
+      tabs.map(t => esc(t.nama) + ' — ' + (label[t.jenis] || t.jenis) + ' · ' + t.baris + ' baris').join('<br>') +
+      (lain.length ? '<br><span>Tab "lain" di atas bukan data sekolah (cth tab lama v11/v12) — boleh dipadam manual dalam Google Sheets selepas sahkan data sudah dalam tab sekolah.</span>' : '');
+  } catch (e) { el.textContent = '✖ ' + e.message; }
+}
+async function muatNaikFailFormatSheet(tabs, file, log, setBar, t0) {
+  if (!isMaster()) throw new Error('Fail format Google Sheet hanya boleh dimuat naik oleh Master Admin.');
+  const sekolah = [];
+  Object.keys(tabs).forEach(n => {
+    const r = tabs[n];
+    if (!r || !r.length) return;
+    if (String(r[0][0] || '').trim().toUpperCase() !== 'BAHAGIAN') return;
+    const kod = normKod(n);
+    if (!/^[A-Z0-9]{3,10}$/.test(kod)) return;
+    const peta = bahagianDariTabSheet(r);
+    if (!peta['Sekolah'] && !peta['Subjects']) return; // bukan tab sekolah yang sah
+    sekolah.push({ kod, tabs: peta });
+  });
+  if (!sekolah.length) throw new Error('Fail format Google Sheet tiada tab sekolah — semak tab (kod sekolah) dalam fail.');
+  const adaAkaun = tabs['_PENGGUNA'] && tabs['_PENGGUNA'].length > 1;
+  const senarai = sekolah.map(x => x.kod).join(' + ');
+  if (!confirm('Pulihkan data sekolah ' + senarai + ' dalam Google Sheet dari fail format Sheet ' + file.name + '?' + (adaAkaun ? ' Akaun pengguna dalam tab _PENGGUNA juga akan dipulihkan.' : '') + ' Sekolah lain tidak terjejas.')) return;
+  log('⏳ Fail format Google Sheet: ' + sekolah.length + ' sekolah' + (adaAkaun ? ' + akaun pengguna' : '') + ' — mula memulihkan ...');
+  const dbLama = DB; let bahagian = 0;
+  suppressPush = true;
+  try {
+    for (let i = 0; i < sekolah.length; i++) {
+      const x = sekolah[i];
+      const base = 20 + Math.round(i / sekolah.length * 62), span = Math.round(62 / sekolah.length);
+      const n = await hantarBahagianKeSheet(x.tabs, x.kod, log, setBar, t0, base, span);
+      bahagian += n;
+      log('✓ ' + x.kod + ': ' + n + ' bahagian dipulihkan.');
+    }
+    if (adaAkaun) {
+      // _PENGGUNA format Sheet: [Nama, Emel, Hash, Salt, Kod, Peranan, Tarikh, Token, Luput]
+      const barisAkaun = tabs['_PENGGUNA'].slice(1).filter(r => String(r[1] || '').trim());
+      log('⏳ Memulihkan ' + barisAkaun.length + ' akaun pengguna ...'); setBar(88);
+      const j = await sheetPost({ action: 'restorePengguna', kod: sekolah[0].kod, rows: barisAkaun });
+      log('✓ Akaun: ' + j.tambah + ' baharu · ' + j.kemasKini + ' dikemas kini.');
+    }
+    const blogLines = []; const blog = m => { blogLines.push(m); if ($('#s_log')) $('#s_log').innerHTML = blogLines.map(esc).join('<br>'); };
+    const sasaran = sekolah.find(x => x.kod === DB.settings.kodSekolah) || sekolah[0];
+    if (isDemoKod(sasaran.kod)) DB = blank(); // seed contoh: import bersih (v16)
+    const res = buildFromTabs(sasaran.tabs, blog);
+    res.d.settings.autoSync = dbLama.settings.autoSync; res.d.settings.extraTabs = dbLama.settings.extraTabs;
+    applyImport(res, blog);
+    schedulePush();
+    setBar(100);
+    log('✓ Siap — ' + bahagian + ' bahagian · ' + sekolah.length + ' sekolah' + (adaAkaun ? ' · akaun dipulihkan' : '') + ' · ' + Math.round((Date.now() - t0) / 1000) + 's.');
+    toast('Fail format Google Sheet dipulihkan.');
+    setTimeout(() => go('view'), 900);
+  } catch (e) { DB = dbLama; normalize(); throw e; } finally { suppressPush = false; }
+}
 async function uploadXlsxToSheet(file) {
   const logEl = $('#s_log'), barEl = $('#s_bar');
   const log = m => { if (logEl) logEl.textContent = m; };
@@ -2577,6 +2795,10 @@ async function uploadXlsxToSheet(file) {
     const tabs = await readXlsxTabs(file, (done, total, name) => { log('⏳ Membaca ' + file.name + ' ... tab ' + done + '/' + total + ' — ' + name); setBar(Math.round(done / total * 20)); });
     const names = Object.keys(tabs);
     if (!names.length) throw new Error('Fail Excel kosong.');
+    // v20 — Fail gabungan: SATU fail untuk kedua-dua sekolah contoh + akaun.
+    if (isFailGabungan(tabs)) return await muatNaikFailGabungan(tabs, file, log, setBar, t0);
+    // v22 — Fail format Google Sheet (satu tab setiap sekolah, [Bahagian, JSON]).
+    if (isFailFormatSheet(tabs)) return await muatNaikFailFormatSheet(tabs, file, log, setBar, t0);
     // v13 — kod sekolah tujuan diambil dari tab Sekolah fail (jika ada); jika
     // tiada, guna sekolah yang sedang dibuka. Sekolah lain tidak terjejas.
     const tSekUp = table(tabs['Sekolah'] || null, ['Medan', 'Nilai']);
@@ -2588,22 +2810,7 @@ async function uploadXlsxToSheet(file) {
     const totalRows = names.reduce((a, n) => a + tabs[n].length, 0);
     const jsonKB = Math.round(JSON.stringify(tabs).length / 1024);
     log('⏳ ' + names.length + ' tab · ' + totalRows + ' baris sebenar · ' + jsonKB + ' KB — mula menghantar satu bahagian demi satu bahagian ke ' + upKod + ' ...');
-    await sheetPost({ action: 'beginReplace', kod: upKod }); setBar(25);
-    for (let i = 0; i < names.length; i++) {
-      const n = names[i];
-      const elapsed = (Date.now() - t0) / 1000, frac = i / names.length;
-      const eta = frac > 0.05 ? Math.round(elapsed / frac * (1 - frac)) : 0;
-      log('⏳ Menghantar bahagian ' + (i + 1) + '/' + names.length + ' — ' + n + ' (' + tabs[n].length + ' baris)' + (eta ? ' · lebih kurang ' + eta + 's lagi' : ''));
-      setBar(Math.round(25 + frac * 65));
-      let ok = false, lastErr = null;
-      for (let attempt = 1; attempt <= 2 && !ok; attempt++) {
-        try { await sheetPost({ action: 'savePart', kod: upKod, bahagian: n, rows: tabs[n] }); ok = true; }
-        catch (e) { lastErr = e; if (attempt < 2) await yieldUI(); }
-      }
-      if (!ok) throw new Error('Gagal pada bahagian "' + n + '": ' + (lastErr && lastErr.message || lastErr));
-      await yieldUI();
-    }
-    const j = await sheetPost({ action: 'finishReplace', kod: upKod }); setBar(95);
+    const j = { bahagian: await hantarBahagianKeSheet(tabs, upKod, log, setBar, t0, 25, 70) };
     log('✓ ' + j.bahagian + ' bahagian dimasukkan ke Google Sheet. Membina jadual daripada data yang baru dimuat naik ...');
     toast('Excel dimasukkan ke Google Sheet.');
     // v11 — Punca lag #4: kod lama panggil syncSheet(true) selepas upload, iaitu
@@ -2642,7 +2849,27 @@ async function importXlsxFile(file) {
     // v11: guna readXlsxTabs() yang sama — potong dimensi kembung aSc sebelum parse.
     const tabs = await readXlsxTabs(file);
     log('• ' + Object.keys(tabs).length + ' tab dibaca');
-    const res = buildFromTabs(tabs, log);
+    let tabsPakai = tabs;
+    if (isFailGabungan(tabs)) {
+      // v20 — Fail gabungan dimuat tempatan: buka sekolah yang sedang dibuka
+      // (atau sekolah pertama). Untuk kedua-dua sekolah, guna "Muat naik ke Google Sheet".
+      const gb = pecahFailGabungan(tabs);
+      const sasaran = gb.sekolah.find(x => x.kod === DB.settings.kodSekolah) || gb.sekolah[0];
+      log('ℹ Fail gabungan — memuat ' + sasaran.kod + ' (' + sasaran.nama + ') secara tempatan.');
+      tabsPakai = sasaran.tabs;
+    } else if (isFailFormatSheet(tabs)) {
+      // v22 — Fail format Sheet dimuat tempatan: buka tab sekolah yang sedang
+      // dibuka (atau tab sekolah pertama dalam fail).
+      const kodBuka = DB.settings.kodSekolah;
+      const namaTab = (kodBuka && tabs[kodBuka]) ? kodBuka : Object.keys(tabs).find(n => {
+        const r = tabs[n];
+        return r && r.length && String(r[0][0] || '').trim().toUpperCase() === 'BAHAGIAN';
+      });
+      if (!namaTab) throw new Error('Fail format Google Sheet tiada tab sekolah.');
+      log('ℹ Fail format Google Sheet — memuat ' + namaTab + ' secara tempatan.');
+      tabsPakai = bahagianDariTabSheet(tabs[namaTab]);
+    }
+    const res = buildFromTabs(tabsPakai, log);
     // v18 — guru hanya boleh import fail sekolah sendiri (atau fail contoh).
     const kodFailI = res.d.settings.kodSekolah;
     if (!isMaster() && kodFailI && !isDemoKod(kodFailI) && kodFailI !== sesiKod()) throw new Error('Fail ini untuk sekolah ' + kodFailI + ' — akaun anda hanya untuk ' + (sesiKod() || '—') + '.');
