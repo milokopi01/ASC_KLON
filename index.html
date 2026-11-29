@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbzsuyXrn6IpMIdfY5Sv9EmRyOJrc8TUIWos71vD4ikZoI_pv14pKUnFlmgJz7Kri4i6/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -508,7 +508,8 @@ else root.ReliefEngine=api;
 'use strict';
 /* =========================================================
    DATA MODEL
-   lesson = { id, classIds:[], subjectId, teacherIds:[], roomId, perWeek (jumlah waktu), len }
+   lesson = { id, classIds:[], subjectId, teacherIds:[], roomId, perWeek (jumlah waktu), len, minBlok, maxBlok }
+   (v25: minBlok/maxBlok = blok minima/maksima serentak sehari, 1-4; len = minBlok)
    card   = { lessonId, day, period, len, locked }
    off    = { "d-p": true }  (teacher / class / subject)
    ========================================================= */
@@ -657,6 +658,9 @@ function normalize() {
     if (!Array.isArray(l.teacherIds)) l.teacherIds = l.teacherId ? [l.teacherId] : [];
     delete l.classId; delete l.teacherId;
     l.perWeek = Math.max(1, +l.perWeek || 1); l.len = Math.max(1, +l.len || 1); l.roomId = l.roomId || '';
+    // v25 — Min/Max Blok (1-4 waktu serentak sehari): jika tiada, ikut len (serasi data lama).
+    l.minBlok = Math.min(4, Math.max(1, +l.minBlok || +l.len || 1));
+    l.maxBlok = Math.min(4, Math.max(l.minBlok, +l.maxBlok || +l.len || 1));
   });
   const ids = new Set(DB.lessons.map(l => l.id));
   DB.cards = (DB.cards || []).filter(c => ids.has(c.lessonId) && c.day >= 0 && c.day < S.days.length && c.period >= 0 && c.period + c.len <= S.periods);
@@ -961,13 +965,15 @@ const VIEWS = {
   lessons() {
     const fc = viewState.lf || '';
     const list = DB.lessons.filter(l => !fc || l.classIds.includes(fc) || l.teacherIds.includes(fc));
-    return head('Pelajaran', 'Tetapkan kelas, subjek, guru, bilangan waktu seminggu dan panjang sesi (1 = single, 2 = berkembar).', `<button class="btn" onclick="copyLessons()">Salin ke kelas lain</button><button class="btn pri" onclick="editLesson()">+ Pelajaran baharu</button>`) +
+    return head('Pelajaran', 'Tetapkan kelas, subjek, guru, bilangan waktu seminggu dan blok minima/maksima serentak sehari (1–4 waktu). Contoh: BM Min 2, Max 3 — BM hanya disusun dalam blok 2 atau 3 waktu berturut-turut.', `<button class="btn" onclick="copyLessons()">Salin ke kelas lain</button><button class="btn pri" onclick="editLesson()">+ Pelajaran baharu</button>`) +
     `<div class="card"><div class="row" style="margin-bottom:10px"><div style="min-width:260px"><label>Tapis</label><select onchange="viewState.lf=this.value;render()">
       <option value="">Semua pelajaran</option><optgroup label="Kelas">${opts(DB.classes, fc)}</optgroup><optgroup label="Guru">${opts(DB.teachers, fc)}</optgroup></select></div></div>
-    ${list.length ? `<div class="tt-wrap"><table class="list"><tr><th>Kelas</th><th>Subjek</th><th>Guru</th><th>Bilik</th><th>Waktu/minggu</th><th>Sesi</th><th>Disusun</th><th></th></tr>
+    ${list.length ? `<div class="tt-wrap"><table class="list"><tr><th>Kelas</th><th>Subjek</th><th>Guru</th><th>Bilik</th><th>Waktu/minggu</th><th>Blok (Min–Max)</th><th>Disusun</th><th></th></tr>
       ${list.map(l => { const s = subj(l.subjectId), p = DB.cards.filter(c => c.lessonId === l.id).reduce((a, c) => a + c.len, 0);
+        const mn = Math.min(4, Math.max(1, +l.minBlok || +l.len || 1)), mx = Math.min(4, Math.max(mn, +l.maxBlok || +l.len || 1));
+        const selBlok = (mana, v) => [1, 2, 3, 4].map(n => `<option value="${n}" ${v === n ? 'selected' : ''}>${n}</option>`).join('');
         return `<tr><td><b>${esc(lClasses(l))}</b></td><td><span class="dot" style="background:${s.color}"></span>${esc(s.name)}</td><td>${esc(lTeachers(l))}</td><td>${esc(room(l.roomId)?.name || '—')}</td>
-        <td>${l.perWeek}</td><td>${l.len === 1 ? 'Single' : l.len === 2 ? 'Berkembar' : l.len + ' waktu'}</td><td><span class="pill ${p >= l.perWeek ? 'ok' : 'bad'}">${p}/${l.perWeek}</span></td>
+        <td>${l.perWeek}</td><td style="white-space:nowrap"><label class="muted" style="font-size:11px">Min</label> <select class="sm" style="width:52px" onchange="tetapBlok('${l.id}','min',this.value)" title="Blok minima serentak sehari">${selBlok('min', mn)}</select> <label class="muted" style="font-size:11px">Max</label> <select class="sm" style="width:52px" onchange="tetapBlok('${l.id}','max',this.value)" title="Blok maksima serentak sehari">${selBlok('max', mx)}</select></td><td><span class="pill ${p >= l.perWeek ? 'ok' : 'bad'}">${p}/${l.perWeek}</span></td>
         <td style="text-align:right;white-space:nowrap"><button class="btn sm" onclick="editLesson('${l.id}')">Ubah</button> <button class="btn sm danger" onclick="removeItem('lessons','${l.id}')">Padam</button></td></tr>`; }).join('')}</table></div>` : '<div class="empty">Belum ada pelajaran.</div>'}</div>` + nextBtn('generate', 'Seterusnya: Semak & Jana');
   },
 
@@ -1430,7 +1436,7 @@ function editOff(kind, id) {
 }
 function editLesson(id, preset) {
   if (!DB.classes.length || !DB.subjects.length) return toast('Tambah kelas dan subjek dahulu.');
-  const l = byId(DB.lessons, id) || { classIds: [viewState.lf && byId(DB.classes, viewState.lf) ? viewState.lf : DB.classes[0].id], subjectId: DB.subjects[0].id, teacherIds: viewState.lf && byId(DB.teachers, viewState.lf) ? [viewState.lf] : (DB.teachers[0] ? [DB.teachers[0].id] : []), roomId: '', perWeek: 2, len: 1, ...(preset || {}) };
+  const l = byId(DB.lessons, id) || { classIds: [viewState.lf && byId(DB.classes, viewState.lf) ? viewState.lf : DB.classes[0].id], subjectId: DB.subjects[0].id, teacherIds: viewState.lf && byId(DB.teachers, viewState.lf) ? [viewState.lf] : (DB.teachers[0] ? [DB.teachers[0].id] : []), roomId: '', perWeek: 2, len: 1, minBlok: 1, maxBlok: 1, ...(preset || {}) };
   modalForm(id ? 'Ubah pelajaran' : 'Pelajaran baharu', `<div class="grid2">
     <div><label>Kelas</label><select id="f_class" multiple size="5">${opts(DB.classes, l.classIds)}</select><small class="muted">Ctrl/⌘ untuk pilih lebih dari satu (kelas bergabung)</small> <button type="button" class="btn sm" onclick="[...document.querySelectorAll('#f_class option')].forEach(o=>o.selected=true)">Pilih semua kelas</button></div>
     <div><label>Guru</label><select id="f_teach" multiple size="5">${opts(DB.teachers, l.teacherIds)}</select><small class="muted">Boleh pilih lebih dari satu (guru bersama)</small> <button type="button" class="btn sm" onclick="[...document.querySelectorAll('#f_teach option')].forEach(o=>o.selected=false)">Tanpa guru</button></div>
@@ -1438,15 +1444,32 @@ function editLesson(id, preset) {
     <div><label>Kumpulan</label><input id="f_grp" value="${esc(l.group || '')}" placeholder="Kosong = seluruh kelas"><small class="muted">Cth: PAI / PM — kumpulan berbeza boleh belajar serentak</small></div>
     <div><label>Bilik (pilihan)</label><select id="f_room">${opts(DB.rooms, l.roomId, x => x.name, '— Bilik darjah —')}</select></div>
     <div><label>Jumlah waktu seminggu</label><input id="f_pw" type="number" min="1" max="60" value="${l.perWeek}"></div>
-    <div><label>Panjang sesi</label><select id="f_len">${[1, 2, 3, 4].map(n => `<option value="${n}" ${l.len === n ? 'selected' : ''}>${n === 1 ? 'Single (1 waktu)' : n === 2 ? 'Berkembar (2 waktu)' : n + ' waktu'}</option>`).join('')}</select></div>
-  </div><p class="muted" style="font-size:12px">Kad aktiviti semua kelas (perhimpunan, Yasiin, koko, 1M1S): pilih subjek aktiviti → Tanpa guru → Pilih semua kelas → jumlah waktu → OK.<br>Contoh: 5 waktu seminggu dengan sesi berkembar = 2 sesi berkembar + 1 single.</p>`, () => {
+    <div><label>Min blok (waktu serentak)</label><select id="f_minBlok">${[1, 2, 3, 4].map(n => `<option value="${n}" ${(l.minBlok || l.len || 1) === n ? 'selected' : ''}>${n} waktu</option>`).join('')}</select><small class="muted">Blok terkecil bila subjek ini disusun</small></div>
+    <div><label>Max blok (waktu serentak)</label><select id="f_maxBlok">${[1, 2, 3, 4].map(n => `<option value="${n}" ${(l.maxBlok || l.len || 1) === n ? 'selected' : ''}>${n} waktu</option>`).join('')}</select><small class="muted">Blok terbesar bila subjek ini disusun</small></div>
+  </div><p class="muted" style="font-size:12px">Kad aktiviti semua kelas (perhimpunan, Yasiin, koko, 1M1S): pilih subjek aktiviti → Tanpa guru → Pilih semua kelas → jumlah waktu → OK.<br>Contoh: BM 12 waktu seminggu, Min 2 Max 3 = 4 blok triple (3+3+3+3); kalau 11 waktu = 3 triple + 1 double (3+3+3+2).</p>`, () => {
     const classIds = [...$('#f_class').selectedOptions].map(x => x.value);
     if (!classIds.length) { toast('Pilih kelas.'); return false; }
-    const o = { classIds, teacherIds: [...$('#f_teach').selectedOptions].map(x => x.value), subjectId: $('#f_subj').value, roomId: $('#f_room').value, group: normGroup($('#f_grp').value), perWeek: Math.max(1, parseInt($('#f_pw').value) || 1), len: parseInt($('#f_len').value) || 1 };
-    if (o.len > DB.settings.periods) { toast('Panjang sesi melebihi bilangan waktu sehari.'); return false; }
+    const mn = Math.min(4, Math.max(1, parseInt($('#f_minBlok').value) || 1));
+    const mx = Math.min(4, Math.max(mn, parseInt($('#f_maxBlok').value) || mn));
+    const o = { classIds, teacherIds: [...$('#f_teach').selectedOptions].map(x => x.value), subjectId: $('#f_subj').value, roomId: $('#f_room').value, group: normGroup($('#f_grp').value), perWeek: Math.max(1, parseInt($('#f_pw').value) || 1), len: mn, minBlok: mn, maxBlok: mx };
+    if (o.maxBlok > DB.settings.periods) { toast('Max blok melebihi bilangan waktu sehari.'); return false; }
+    if (o.perWeek < o.minBlok) { toast('Jumlah waktu seminggu (' + o.perWeek + ') kurang dari Min blok (' + o.minBlok + ') — blok minima tidak dapat dipenuhi.'); return false; }
     if (id) { Object.assign(l, o); DB.cards = DB.cards.filter(c => c.lessonId !== id); }
     else DB.lessons.push({ id: uid(), ...o });
   });
+}
+// v25 — Tukar Min/Max Blok terus dari jadual Pelajaran (dropdown inline).
+function tetapBlok(id, mana, nilai) {
+  const l = byId(DB.lessons, id); if (!l) return;
+  const v = Math.min(4, Math.max(1, parseInt(nilai) || 1));
+  const mn = mana === 'min' ? v : Math.min(4, Math.max(1, +l.minBlok || +l.len || 1));
+  const mx = mana === 'max' ? v : Math.min(4, Math.max(mn, +l.maxBlok || +l.len || 1));
+  l.minBlok = mana === 'min' ? Math.min(v, mx) : mn;
+  l.maxBlok = mana === 'max' ? Math.max(v, mn) : mx;
+  l.len = l.minBlok;
+  // Kad sedia ada untuk pelajaran ini dipadam supaya Jana semula ikut blok baharu.
+  DB.cards = DB.cards.filter(c => c.lessonId !== id);
+  save(); render();
 }
 function copyLessons() {
   if (DB.classes.length < 2) return toast('Perlukan sekurang-kurangnya 2 kelas.');
@@ -1600,7 +1623,10 @@ function checkData() {
     else if (u > avail * 0.9 && u > 0) out.push({ lvl: 'warn', msg: `Guru <b>${esc(t.name)}</b> hampir penuh (${u}/${avail}).` });
   });
   DB.rooms.forEach(r => { const u = sumPeriods(DB.lessons.filter(l => l.roomId === r.id)); if (u > cap) out.push({ lvl: 'err', msg: `Bilik <b>${esc(r.name)}</b> diperlukan ${u} waktu, melebihi ${cap} slot.` }); });
-  DB.lessons.forEach(l => { const pKelas = setUntukKelas(l.classIds[0]).periods || P; if (l.len > pKelas) out.push({ lvl: 'err', msg: `Pelajaran ${esc(subj(l.subjectId).name)} (${esc(lClasses(l))}) lebih panjang dari sehari.` }); });
+  DB.lessons.forEach(l => { const pKelas = setUntukKelas(l.classIds[0]).periods || P; const mx = Math.min(4, Math.max(1, +l.maxBlok || +l.len || 1)); if (mx > pKelas) out.push({ lvl: 'err', msg: `Pelajaran ${esc(subj(l.subjectId).name)} (${esc(lClasses(l))}) lebih panjang dari sehari.` });
+    // v25 — Amaran jika jumlah waktu seminggu tidak boleh dipecah jadi blok Min–Max.
+    const mn = Math.min(4, Math.max(1, +l.minBlok || +l.len || 1));
+    if (!bolehPecahBlok(l.perWeek, mn, mx)) out.push({ lvl: 'warn', msg: `Pelajaran ${esc(subj(l.subjectId).name)} (${esc(lClasses(l))}): ${l.perWeek} waktu tidak boleh dipecah jadi blok ${mn}–${mx} waktu — tukar jumlah waktu atau Min/Max Blok.` }); });
   const noLesson = DB.classes.filter(c => !DB.lessons.some(l => l.classIds.includes(c.id)));
   if (noLesson.length) out.push({ lvl: 'warn', msg: `Kelas tanpa pelajaran: ${noLesson.map(c => esc(c.name)).join(', ')}` });
   return out;
@@ -1609,8 +1635,27 @@ function checkData() {
 /* =========================================================
    GENERATOR
    ========================================================= */
+// v25 — Bolehkah n waktu dipecah jadi blok-blok antara mn dan mx (inklusif)?
+// Syarat: wujud m (bilangan blok) dengan m*mn <= n <= m*mx.
+function bolehPecahBlok(n, mn, mx) {
+  if (n < 1 || mn < 1 || mx < mn) return false;
+  const m = Math.ceil(n / mx);
+  return m * mn <= n;
+}
 function splitUnits(l) {
-  const out = []; let rem = l.perWeek;
+  // v25 — Pecah perWeek jadi blok-blok antara Min Blok dan Max Blok (1-4).
+  // Guna bilangan blok minimum (blok sebesar mungkin) dan agih sama rata supaya
+  // setiap blok dalam [mn, mx]. Jika tiada pecahan sah, guna pecahan lama (len).
+  const mn = Math.min(4, Math.max(1, +l.minBlok || +l.len || 1));
+  const mx = Math.min(4, Math.max(mn, +l.maxBlok || +l.len || 1));
+  const n = l.perWeek;
+  if (bolehPecahBlok(n, mn, mx)) {
+    const m = Math.ceil(n / mx);
+    const out = []; const base = Math.floor(n / m); const extra = n % m;
+    for (let i = 0; i < m; i++) out.push(base + (i < extra ? 1 : 0));
+    return out;
+  }
+  const out = []; let rem = n;
   while (rem >= l.len) { out.push(l.len); rem -= l.len; }
   if (rem > 0) out.push(rem);
   return out;
@@ -2663,17 +2708,27 @@ function buildFromTabs(tabs, log) {
     const subjName = tLes.get(r, 'Subject'); const clsStr = tLes.get(r, 'Class'); if (!subjName || !clsStr) return;
     const count = parseInt(tLes.get(r, 'Lessons/week')) || 0; if (!count) return;
     const lenRaw = up(tLes.get(r, 'Length')); const len = LEN[lenRaw] || parseInt(lenRaw) || 1;
+    // v25 — Lajur pilihan "Min Blok" / "Max Blok" (1-4); jika tiada, ikut Length.
+    const mnRaw = parseInt(tLes.get(r, 'Min Blok')); const mxRaw = parseInt(tLes.get(r, 'Max Blok'));
+    const mn = mnRaw >= 1 && mnRaw <= 4 ? mnRaw : len;
+    const mx = mxRaw >= mn && mxRaw <= 4 ? mxRaw : len;
     const teacherStr = tLes.get(r, 'Teacher');
     const teacherIds = /^WITHOUT TEACHER$|^TANPA GURU$/i.test(teacherStr) || !teacherStr ? [] : [...new Set(teacherStr.split(',').map(norm).filter(Boolean).map(t => getTeacher(t).id))];
     const classIds = [...new Set(clsStr.split(',').map(norm).filter(Boolean).map(c => getClass(c).id))];
     const roomsStr = tLes.get(r, 'Available classrooms').split(',').map(norm).filter(Boolean);
     let roomId = '';
     if (roomsStr.length === 1 && !/HOME CLASSROOM/i.test(roomsStr[0])) { const rm = findBy(d.rooms, roomsStr[0]); if (rm) roomId = rm.id; }
-    d.lessons.push({ id: uid(), classIds, teacherIds, subjectId: getSubject(subjName).id, roomId, group: normGroup(tLes.get(r, 'Group')), perWeek: count * len, len, _sessions: count });
+    d.lessons.push({ id: uid(), classIds, teacherIds, subjectId: getSubject(subjName).id, roomId, group: normGroup(tLes.get(r, 'Group')), perWeek: count * len, len, minBlok: mn, maxBlok: mx, _sessions: count });
   });
 
   // Build cards from placements
   let placedCount = 0, unmatched = 0; const usedSlots = new Set(); // classId|day|period
+  // v25 — Set Waktu untuk kelas (baca dari data baharu d, BUKAN DB global yang masih data lama).
+  const setUntukKelasD = kelasId => {
+    const c = d.classes.find(x => x.id === kelasId);
+    const semua = d.settings.setWaktu || [];
+    return semua.find(s => s.nama === (c && c.setWaktu)) || semua[0] || { nama: 'Waktu Utama', periods: d.settings.periods, times: d.settings.times, breaks: d.settings.breaks };
+  };
   const subjByTab = tab => d.subjects.find(s => up(s.name) === tab) || d.subjects.find(s => up(s.short) === tab) || d.subjects.find(s => tab.length >= 20 && up(s.name).startsWith(tab.replace(/\d+$/, '')));
   const remaining = {}; d.lessons.forEach(l => remaining[l.id] = l._sessions);
   const usedG = {}; const isUsed = (c, di, q, g) => (usedG[c + '|' + di + '|' + q] || []).some(x => groupsClash(g, x)); const markUsed = (c, di, q, g) => (usedG[c + '|' + di + '|' + q] = usedG[c + '|' + di + '|' + q] || []).push(g);
@@ -2685,18 +2740,23 @@ function buildFromTabs(tabs, log) {
     const slots = {};
     pl.forEach(x => { const di = days.indexOf(x.day); if (di < 0) return; x.classes.forEach(cn => { const c = findBy(d.classes, cn); if (!c) { unmatched++; return; } (slots[c.id] = slots[c.id] || new Set()).add(di + '|' + (x.period - 1)); }); });
     // multi-class lessons first, then single-class
-    const ordered = lessons.slice().sort((a, b) => b.classIds.length - a.classIds.length || b.len - a.len);
+    const ordered = lessons.slice().sort((a, b) => b.classIds.length - a.classIds.length || (b.maxBlok || b.len) - (a.maxBlok || a.len));
     ordered.forEach(l => {
+      // v25 — Had blok ikut Min/Max Blok (bukan len semata-mata).
+      const mnB = Math.min(4, Math.max(1, +l.minBlok || +l.len || 1));
+      const mxB = Math.min(4, Math.max(mnB, +l.maxBlok || +l.len || 1));
+      // v25 — Kad TIDAK boleh merentasi rehat: blok mesti berhenti sebelum rehat.
+      const adaRehatSelepas = q => l.classIds.some(cid => (setUntukKelasD(cid).breaks || []).includes(q));
       const first = l.classIds[0];
       for (let di = 0; di < days.length && remaining[l.id] > 0; di++) {
         let p = 0;
         while (p < P && remaining[l.id] > 0) {
           const free = q => l.classIds.every(c => slots[c] && slots[c].has(di + '|' + q) && !isUsed(c, di, q, l.group));
           if (!free(p)) { p++; continue; }
-          let run = 1; while (p + run < P && run < l.len && free(p + run)) run++;
-          // only accept a run shorter than len if it is a genuine (isolated) leftover
-          if (run < l.len && l.len > 1) {
-            const altSingle = ordered.find(o => o !== l && remaining[o.id] > 0 && o.len <= run && o.classIds.length === l.classIds.length && o.classIds.every(c => l.classIds.includes(c)));
+          let run = 1; while (p + run < P && run < mxB && free(p + run) && !adaRehatSelepas(p + run - 1)) run++;
+          // only accept a run shorter than minBlok if it is a genuine (isolated) leftover
+          if (run < mnB && mnB > 1) {
+            const altSingle = ordered.find(o => o !== l && remaining[o.id] > 0 && (o.maxBlok || o.len) <= run && o.classIds.length === l.classIds.length && o.classIds.every(c => l.classIds.includes(c)));
             if (altSingle) { p += run; continue; }
           }
           for (let q = p; q < p + run; q++) l.classIds.forEach(c => markUsed(c, di, q, l.group));
@@ -2707,9 +2767,11 @@ function buildFromTabs(tabs, log) {
     });
     // second pass for leftovers that were skipped (shorter runs)
     ordered.forEach(l => {
+      const mxB2 = Math.min(4, Math.max(1, +l.maxBlok || +l.len || 1));
+      const adaRehatSelepas2 = q => l.classIds.some(cid => (setUntukKelasD(cid).breaks || []).includes(q));
       for (let di = 0; di < days.length && remaining[l.id] > 0; di++) for (let p = 0; p < P && remaining[l.id] > 0; p++) {
         if (!l.classIds.every(c => slots[c] && slots[c].has(di + '|' + p) && !isUsed(c, di, p, l.group))) continue;
-        let run = 1; while (p + run < P && run < l.len && l.classIds.every(c => slots[c].has(di + '|' + (p + run)) && !isUsed(c, di, p + run, l.group))) run++;
+        let run = 1; while (p + run < P && run < mxB2 && l.classIds.every(c => slots[c].has(di + '|' + (p + run)) && !isUsed(c, di, p + run, l.group)) && !adaRehatSelepas2(p + run - 1)) run++;
         for (let q = p; q < p + run; q++) l.classIds.forEach(c => markUsed(c, di, q, l.group));
         d.cards.push({ lessonId: l.id, day: di, period: p, len: run, locked: true }); remaining[l.id]--; placedCount += run; p += run - 1;
       }
