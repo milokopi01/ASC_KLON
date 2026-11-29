@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwdoYM-eUxroho7hekY_Yl1c9b6Q4-mrd-bGBWWnbxEh3hPkdWfWGe23FyqHb8hW_lD/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -1360,8 +1360,12 @@ function buangKadBertindihRehat() {
   DB.cards = DB.cards.filter(c => {
     const l = lessonOf(c.lessonId); if (!l) return true;
     const salah = l.classIds.some(cid => {
-      const rs = (setUntukKelas(cid).rehatSlots || []);
+      const st = setUntukKelas(cid);
+      const rs = (st.rehatSlots || []);
       for (let k = 0; k < c.len; k++) if (rs.includes(c.period + k)) return true;
+      // v33 — Kad yang merentasi jurang rehat (breaks legasi) juga salah.
+      const br = (st.breaks || []);
+      for (let k = 0; k < c.len - 1; k++) if (br.includes(c.period + k)) return true;
       return false;
     });
     if (salah) buang++;
@@ -1679,6 +1683,9 @@ function checkData() {
     const l = lessonOf(c.lessonId); if (!l) return;
     const salah = l.classIds.filter(cid => { const rs = (setUntukKelas(cid).rehatSlots || []); for (let k = 0; k < c.len; k++) if (rs.includes(c.period + k)) return true; return false; });
     if (salah.length) out.push({ lvl: 'warn', msg: `Kad ${esc(subj(l.subjectId).name)} (${esc(lClasses(l))}) pada ${esc(DB.settings.days[c.day])} waktu ${c.period + 1} bertindih waktu rehat — pindahkan kad itu.` });
+    // v33 — Amaran jika kad merentasi jurang rehat (breaks legasi).
+    const rentas = l.classIds.filter(cid => { const br = (setUntukKelas(cid).breaks || []); for (let k = 0; k < c.len - 1; k++) if (br.includes(c.period + k)) return true; return false; });
+    if (rentas.length) out.push({ lvl: 'warn', msg: `Kad ${esc(subj(l.subjectId).name)} (${esc(lClasses(l))}) pada ${esc(DB.settings.days[c.day])} waktu ${c.period + 1} merentasi waktu rehat — pindahkan kad itu.` });
   });
   DB.teachers.forEach(t => {
     const u = sumPeriods(DB.lessons.filter(l => l.teacherIds.includes(t.id)));
@@ -1884,6 +1891,15 @@ function conflicts(occ, ctx, lessonId, len, d, p) {
   for (const cid of l.classIds) {
     const rs = (ctx.setByClass[cid] || {}).rehatSlots;
     if (rs && rs.length) for (let k = 0; k < len; k++) if (rs.includes(p + k)) return null;
+  }
+  // v33 — Jurang rehat (breaks legasi, cth KP2027: W4 tamat 09:15, W5 mula
+  // 09:45): kad berbilang waktu tidak boleh MERENTASI jurang rehat. breaks[b]
+  // = rehat selepas waktu b; kad [p, p+len) merentasi jurang jika ada b dalam
+  // [p, p+len-1). Sebelum ini penyelesai hanya semak rehatSlots, jadi kad
+  // DOUBLE di W4 disusun merentasi rehat ke W5 — salah (Naim, 2026-11-29).
+  for (const cid of l.classIds) {
+    const br = (ctx.setByClass[cid] || {}).breaks;
+    if (br && br.length) for (let k = 0; k < len - 1; k++) if (br.includes(p + k)) return null;
   }
   // Slot terhalang dikira sekali sahaja bagi setiap pelajaran (lebih pantas).
   const bc = ctx._blocked || (ctx._blocked = {});

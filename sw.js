@@ -1,4 +1,4 @@
-const CACHE = 'digital-timetable-v32';
+const CACHE = 'digital-timetable-v33';
 const ASSETS = ['./', './index.html', './manifest.json'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
