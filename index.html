@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwdoYM-eUxroho7hekY_Yl1c9b6Q4-mrd-bGBWWnbxEh3hPkdWfWGe23FyqHb8hW_lD/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -3283,14 +3283,15 @@ async function hantarBahagianKeSheet(tabsMap, kod, log, setBar, t0, base, span) 
   return j.bahagian;
 }
 async function muatNaikFailGabungan(tabs, file, log, setBar, t0) {
-  if (!isMaster()) throw new Error('Fail gabungan (sekolah contoh + akaun) hanya boleh dimuat naik oleh Master Admin.');
+  if (!isMaster()) throw new Error('Fail gabungan (sekolah + akaun) hanya boleh dimuat naik oleh Master Admin.');
   const gb = pecahFailGabungan(tabs);
   if (!gb.sekolah.length) throw new Error('Fail gabungan tiada sekolah — semak tab Sekolah.');
-  // v20 — Fail gabungan HANYA untuk sekolah contoh (ABC1234/CBA1234).
-  for (const x of gb.sekolah) if (!isDemoKod(x.kod)) throw new Error('Fail gabungan hanya untuk sekolah contoh (ABC1234/CBA1234) — kod ' + x.kod + ' bukan kod contoh.');
+  // v32 — Fail gabungan kini untuk MANA-MANA kod sekolah (bukan hanya contoh):
+  // Master Admin sahaja boleh muat naik, jadi beliau boleh seed sekolah sebenar
+  // (cth KBA1008 + KEA5023) sekali gus. Sekatan demo v20 dibuang.
   const senarai = gb.sekolah.map(x => x.kod + ' (' + x.nama + ')').join(' + ');
   const adaAkaun = gb.pengguna ? gb.pengguna.length + ' akaun pengguna' : 'tiada akaun';
-  if (!confirm('Gantikan data sekolah contoh ' + senarai + ' dalam Google Sheet dengan fail ' + file.name + '? ' + adaAkaun + ' akan di-seed ke dalam Sheet. Sekolah lain tidak terjejas.')) return;
+  if (!confirm('Gantikan data sekolah ' + senarai + ' dalam Google Sheet dengan fail ' + file.name + '? ' + adaAkaun + ' akan di-seed ke dalam Sheet. Sekolah lain tidak terjejas.')) return;
   const totalBahagian = gb.sekolah.reduce((a, x) => a + Object.keys(x.tabs).length, 0);
   log('⏳ Fail gabungan: ' + gb.sekolah.length + ' sekolah · ' + totalBahagian + ' bahagian · ' + adaAkaun + ' — mula menghantar ...');
   const dbLama = DB; let bahagian = 0;
