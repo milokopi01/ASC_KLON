@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyKnKTZ8vJICLbY3__SkVVB9CGcMmFPvUzXF1mV8z4peteGECBwxIGax5BurzD1Yrfe/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -690,8 +690,13 @@ function normalize() {
   });
   const ids = new Set(DB.lessons.map(l => l.id));
   DB.cards = (DB.cards || []).filter(c => ids.has(c.lessonId) && c.day >= 0 && c.day < S.days.length && c.period >= 0 && c.period + c.len <= S.periods);
+  // v37 — Kesan automatik kad lama yang dipaksa letak (tanpa bendera paksa).
+  // Pulangkan bilangan kad yang benderanya berubah (untuk simpan di mula app).
+  return kesanKadPaksaLama();
 }
-normalize();
+// v37 — normalize() di mula app juga kesan kad lama; bilangan perubahan
+// disimpan supaya start() boleh save() (kekalkan bendera) bila perlu.
+const paksaDikesanMula = normalize();
 // v14 — Mod contoh: jangan tulis apa-apa ke peranti/Sheet; data sekolah asal
 // (sebelum contoh dibuka) kekal, dan contoh kembali asal bila app dibuka semula.
 function save() { if (demoMode) return; try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch (e) { toast('Storan peranti penuh — eksport data anda.'); } schedulePush(); }
@@ -2477,6 +2482,94 @@ function langgarPenapis(c) {
   const cf=conflicts(occ,ctx,c.lessonId,c.len,c.day,c.period);
   if(!cf || cf.length) return true;
   return sebabLanggar(c).length>0;
+}
+// v37 — Kesan automatik kad lama yang dipaksa letak (tiada bendera paksa).
+// Kad v34 dipaksa letak SEBELUM v35 wujudkan bendera paksa:true, jadi kad
+// lama yang sudah tersimpan (cth dalam Google Sheet KBA1008 Naim: 107 kad,
+// 0 kad ada bendera paksa) tidak pernah dibenderakan — tidak berkelip dan
+// tidak muncul dalam amaran Semakan data. Fungsi ini dipanggil dari
+// normalize() (mula app, selepas syncSheet muat state, selepas import) dan
+// membenderakan kad yang SEDANG melanggar penapis lembut, supaya kad lama
+// turut berkelip, muncul dalam checkData(), dan menu kad tunjuk filter +
+// butang cadangan (v36).
+// PENTING — mesti selamat dipanggil dari normalize() semasa mula app
+// (baris ~694), iaitu SEBELUM const arrow (subj, byId, emptyOcc, key3,
+// groupsClash, lClassesShort...) dimulakan. Jadi fungsi ini HANYA guna
+// function declaration (buildCtx, teacherDayIssue) + capaian DB terus
+// (DB.subjects.find / DB.classes.find); JANGAN panggil
+// sebabLanggar/pelanggaranLembut di sini — ia guna const arrow dan akan
+// pecahkan load app (TDZ ReferenceError → skrin gelap). Semantik dan teks
+// pelanggaran dicerminkan tepat dari pelanggaranLembut (v36); ujian
+// seksyen 41 semak silang kedua-duanya supaya tidak terpesong.
+// Logik MARGINAL (v35/v36): kad hanya dibenderakan jika pelanggaran itu
+// HILANG apabila kad itu dikeluarkan dari hari guru berkenaan — kad biasa
+// yang tidak bersalah pada hari guru yang sama TIDAK dibenderakan walaupun
+// guru itu melebihi had kerana kad lain.
+// Hanya maxDay, berturut-turut, rehat antara kelas dan gabungan
+// dibenderakan. minDay TIDAK dibenderakan (membuang kad tidak boleh
+// membaiki minDay). Clash keras / kad merentasi rehat TIDAK disentuh.
+// Kad yang sudah dibenderakan tetapi kini patuh (cth penapis dilonggarkan)
+// dibersihkan benderanya supaya berhenti berkelip.
+// Pulangkan bilangan kad yang benderanya berubah.
+function kesanKadPaksaLama() {
+  const ctx = buildCtx(0);
+  const f = ctx.filters;
+  const cards = DB.cards || [];
+  let berubah = 0;
+  // Set gabungan kumpulan per kelas + semakan clash kumpulan — salinan
+  // terus logik groupSetsOf/groupsClash (const arrow, tidak boleh dipanggil
+  // dari sini semasa mula app).
+  const setGabungan = kls => String((kls && kls.groupSets) || '').split(/[;\n]/).map(x => x.split(/[,/+&]/).map(y => y.trim().toUpperCase()).filter(Boolean)).filter(x => x.length > 1);
+  const kumpulanBercanggah = (a, b, kls) => {
+    if (!a || !b) return true;
+    a = String(a).toUpperCase(); b = String(b).toUpperCase();
+    if (a === b) return true;
+    if (kls === undefined) return false;
+    return !setGabungan(kls).some(x => x.includes(a) && x.includes(b));
+  };
+  const kadHariGuru = (tid, d, kecuali) => cards.filter(x => x !== kecuali && x.day === d && (ctx.lmap[x.lessonId] || { teacherIds: [] }).teacherIds.includes(tid)).sort((a, b) => a.period - b.period || a.len - b.len);
+  const kelasShort = ids => ids.map(id => { const k = DB.classes.find(x => x.id === id); return k ? (k.short || k.name) : '?'; }).join(', ') || '—';
+  for (const c of cards) {
+    const l = ctx.lmap[c.lessonId]; if (!l) continue;
+    const langgar = [];
+    for (const tid of l.teacherIds) {
+      const t = ctx.tMap[tid]; if (!t) continue;
+      const tanpa = kadHariGuru(tid, c.day, c);
+      const bebanTanpa = tanpa.reduce((a, x) => a + x.len, 0);
+      // maxDay (marginal): tanpa kad ini guru dalam had, dengan kad ini lebih.
+      const lim = Math.min(t.maxDay || Infinity, f.maxEnabled ? f.maxDay : Infinity);
+      if (bebanTanpa <= lim && bebanTanpa + c.len > lim) langgar.push('guru ' + t.name + ' melebihi maksimum harian (' + (bebanTanpa + c.len) + ' > ' + lim + ' waktu)');
+      // Berturut-turut / rehat antara kelas (marginal, ikut teacherDayIssue).
+      if (!teacherDayIssue(ctx, tid, tanpa)) {
+        const dengan = [...tanpa, c].sort((a, b) => a.period - b.period || a.len - b.len);
+        const isu = teacherDayIssue(ctx, tid, dengan);
+        if (isu && isu !== 'melebihi maksimum harian') langgar.push('guru ' + t.name + ' ' + isu);
+      }
+    }
+    // Gabungan: pelajaran berkumpulan yang sepatutnya sebaris tetapi tidak.
+    if (l.group) {
+      for (const o of DB.lessons) {
+        if (o.id === l.id || !o.group) continue;
+        const sebaris = l.classIds.some(id => o.classIds.includes(id) && !kumpulanBercanggah(l.group, o.group, ctx.cMap[id]));
+        if (!sebaris) continue;
+        const kadPasangan = cards.filter(x => x.lessonId === o.id && x.len === c.len);
+        const selari = kadPasangan.some(x => x.day === c.day && x.period === c.period);
+        if (kadPasangan.length && !selari) {
+          const kp = kadPasangan[0];
+          const ss = DB.subjects.find(s => s.id === o.subjectId);
+          langgar.push('gabungan ' + (ss ? (ss.short || ss.name) : '?') + ' (' + kelasShort(o.classIds) + ') sudah diletak di ' + DB.settings.days[kp.day] + ' waktu ' + (kp.period + 1));
+        }
+      }
+    }
+    if (langgar.length) {
+      const teks = langgar.join('; ');
+      if (!c.paksa || c.paksaSebab !== teks) { c.paksa = true; c.paksaSebab = teks; berubah++; }
+    } else if (c.paksa) {
+      // Sudah patuh (cth penapis dilonggarkan) — buang tanda, berhenti kelip.
+      delete c.paksa; delete c.paksaSebab; berubah++;
+    }
+  }
+  return berubah;
 }
 // v36 — Senarai pelanggaran penapis LEMBUT untuk satu kad pada satu slot.
 // occ TIDAK mengandungi kad itu (kad dicadang / kad yang disemak). Pulangkan
@@ -4502,6 +4595,11 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   // v14 — kod contoh tidak pernah disimpan; jika tersimpan (versi lama),
   // kosongkan supaya pintu kod ditunjukkan dan contoh dibuka segar.
   if (isDemoKod(DB.settings.kodSekolah)) { DB.settings.kodSekolah = ''; DB.settings.namaSekolah = ''; DB.settings.jenisSekolah = ''; save(); }
+  // v37 — Kad lama yang baru dikesan semasa mula app (normalize baris ~694)
+  // disimpan ke peranti (dan disegerak ke Sheet melalui schedulePush dalam
+  // save) supaya bendera paksa kekal. Kelip sudah nampak pada render pertama
+  // kerana bendera sudah diset dalam memori sebelum go() di bawah.
+  if (paksaDikesanMula) save();
   go(DB.cards.length ? 'view' : 'home');
   if (getSession() && DB.settings.autoSync && navigator.onLine) syncSheet(false);
 })();
