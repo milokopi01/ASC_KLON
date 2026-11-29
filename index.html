@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbzsuyXrn6IpMIdfY5Sv9EmRyOJrc8TUIWos71vD4ikZoI_pv14pKUnFlmgJz7Kri4i6/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -646,7 +646,12 @@ function normalize() {
   // v26 — Waktu Rehat (waktu itu sendiri jadi REHAT, bukan jurang selepas waktu).
   // rehatSlots = indeks waktu (0-based) yang merupakan waktu rehat, bukan waktu mengajar.
   S.rehatSlots = Array.isArray(S.rehatSlots) ? S.rehatSlots.filter(x => x >= 0 && x < S.periods) : [];
-  S.breaks = S.breaks.filter(x => !S.rehatSlots.includes(x));
+  // v29 — Jurang (breaks) yang bersebelahan waktu rehat dibuang: jurang sejurus
+  // SEBELUM waktu rehat (cth jurang selepas W4 sedangkan W5 = rehat) dan jurang
+  // sejurus SELEPAS waktu rehat tidak lagi jadi lajur REHAT — hanya waktu rehat
+  // itu sendiri (cth W5 09:45-10:15) yang ditunjuk. Ini baiki data Naim: beliau
+  // hanya tick W5, tetapi grid tunjuk DUA lajur REHAT (jurang 09:15-09:45 + W5).
+  S.breaks = S.breaks.filter(x => !S.rehatSlots.includes(x) && !S.rehatSlots.includes(x + 1));
   // v23 — Set Waktu Operasi (maks 10 set). Set pertama = "Waktu Utama" dan
   // sentiasa dicerminkan dari settings.periods/times/breaks (kod lama kekal
   // sebagai sumber kebenaran untuk set 1). Set 2-10 disimpan di sini.
@@ -659,7 +664,7 @@ function normalize() {
       nama: String((st && st.nama) || (i === 0 ? 'Waktu Utama' : 'Set ' + (i + 1))).slice(0, 30),
       periods: Math.min(20, Math.max(1, parseInt(st && st.periods) || S.periods)),
       times: Array.isArray(st && st.times) && st.times.length ? st.times : S.times,
-      breaks: Array.isArray(st && st.breaks) ? st.breaks.filter(x => x < (parseInt(st.periods) || S.periods) - 1 && !rs.includes(x)) : [],
+      breaks: Array.isArray(st && st.breaks) ? st.breaks.filter(x => x < (parseInt(st.periods) || S.periods) - 1 && !rs.includes(x) && !rs.includes(x + 1)) : [],
       rehatSlots: rs
     };
   });
@@ -1263,7 +1268,8 @@ function bacaSetWaktu() {
     // breaks lama (cth KP2027 / fail lama) dikekalkan untuk keserasian, tetapi
     // mana-mana breaks yang bertindih waktu rehat dibuang (waktu rehat mengatasi).
     const breaksLama = (DB.settings.setWaktu[si] && DB.settings.setWaktu[si].breaks) || [];
-    set[si] = { nama: (inp.value || '').trim() || (si === 0 ? 'Waktu Utama' : 'Set ' + (si + 1)), periods: times.length, times, breaks: breaksLama.filter(x => !rehatSlots.includes(x) && x < times.length - 1), rehatSlots };
+    // v29 — Jurang bersebelahan waktu rehat dibuang (sama seperti normalize).
+    set[si] = { nama: (inp.value || '').trim() || (si === 0 ? 'Waktu Utama' : 'Set ' + (si + 1)), periods: times.length, times, breaks: breaksLama.filter(x => !rehatSlots.includes(x) && !rehatSlots.includes(x + 1) && x < times.length - 1), rehatSlots };
   });
   if (!set.length) return DB.settings.setWaktu;
   DB.settings.setWaktu = set.slice(0, 10);
