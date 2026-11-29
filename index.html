@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwdoYM-eUxroho7hekY_Yl1c9b6Q4-mrd-bGBWWnbxEh3hPkdWfWGe23FyqHb8hW_lD/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -90,6 +90,13 @@ table.tt th.brk span{display:block;font-size:10px;font-weight:700;color:#8a6d1b}
 table.tt th.brk small{display:block;font-size:9px;font-weight:400;color:#8a6d1b}
 table.tt td.brk span{writing-mode:vertical-rl;font-size:10px;font-weight:700;color:#8a6d1b;letter-spacing:2px}
 .cc{position:absolute;inset:0;border-radius:10px;padding:6px 8px;color:#0b1220;font-size:12px;line-height:1.25;cursor:grab;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,.25)}
+/* v35 — Kad dipaksa letak (langgar penapis): garis ambar berkelip PERLAHAN supaya
+   pengguna sedar dan boleh susun semula. Isi kad kekal jelas dibaca (hanya garis
+   yang berdenyut). Hormat prefers-reduced-motion: garis kekal, tanpa animasi. */
+@keyframes paksaBlink{0%,100%{box-shadow:0 2px 8px rgba(0,0,0,.25),0 0 0 2px #f59e0b}50%{box-shadow:0 2px 8px rgba(0,0,0,.25),0 0 0 2px rgba(245,158,11,.15)}}
+.cc.paksa{animation:paksaBlink 1.8s ease-in-out infinite}
+.cc .pk{position:absolute;right:5px;bottom:3px;font-size:11px;line-height:1}
+@media (prefers-reduced-motion:reduce){.cc.paksa{animation:none;box-shadow:0 2px 8px rgba(0,0,0,.25),0 0 0 2px #f59e0b}}
 .cc b{font-family:Sora;font-size:13px;display:block}
 .cc .lk{position:absolute;right:5px;top:3px;font-size:11px}
 td.multi>.cc{position:relative;inset:auto;display:block;min-height:0;margin:2px 0;padding:3px 6px}td.multi>.cc+.cc{margin-top:3px}
@@ -1683,6 +1690,9 @@ function checkData() {
     const l = lessonOf(c.lessonId); if (!l) return;
     const salah = l.classIds.filter(cid => { const rs = (setUntukKelas(cid).rehatSlots || []); for (let k = 0; k < c.len; k++) if (rs.includes(c.period + k)) return true; return false; });
     if (salah.length) out.push({ lvl: 'warn', msg: `Kad ${esc(subj(l.subjectId).name)} (${esc(lClasses(l))}) pada ${esc(DB.settings.days[c.day])} waktu ${c.period + 1} bertindih waktu rehat — pindahkan kad itu.` });
+    // v35 — Amaran jika kad dipaksa letak (melanggar penapis) — supaya Naim
+    // jumpa semua kad paksa dalam Semakan data dan boleh susun semula.
+    if (c.paksa) out.push({ lvl: 'warn', msg: `Kad ${esc(subj(l.subjectId).name)} (${esc(lClasses(l))}) pada ${esc(DB.settings.days[c.day])} waktu ${c.period + 1} dipaksa letak — ${esc(c.paksaSebab || 'melanggar penapis')}. Susun semula jika boleh.` });
     // v33 — Amaran jika kad merentasi jurang rehat (breaks legasi).
     const rentas = l.classIds.filter(cid => { const br = (setUntukKelas(cid).breaks || []); for (let k = 0; k < c.len - 1; k++) if (br.includes(c.period + k)) return true; return false; });
     if (rentas.length) out.push({ lvl: 'warn', msg: `Kad ${esc(subj(l.subjectId).name)} (${esc(lClasses(l))}) pada ${esc(DB.settings.days[c.day])} waktu ${c.period + 1} merentasi waktu rehat — pindahkan kad itu.` });
@@ -2228,7 +2238,7 @@ function gridHTML(type, id, interactive) {
         const color = type === 'room' && tc ? tc.color : s.color;
         const line2 = type === 'class' ? lTeachersShort(l) : type === 'teacher' ? lClassesShort(l) : lClassesShort(l) + ' · ' + lTeachersShort(l);
         const idx = DB.cards.indexOf(c);
-        h += `<div class="cc" ${interactive ? `draggable="true" data-idx="${idx}"` : ''} style="background:${color};color:${contrast(color)}" title="${esc(s.name)} — ${esc(lClasses(l))} — ${esc(lTeachers(l))}"><b>${esc(s.short)}</b>${esc(line2)}${r && type !== 'room' ? '<br>' + esc(r.short) : ''}${c.locked && interactive ? '<span class="lk">🔒</span>' : ''}</div>`;
+        h += `<div class="cc${c.paksa ? ' paksa' : ''}" ${interactive ? `draggable="true" data-idx="${idx}"` : ''} style="background:${color};color:${contrast(color)}" title="${esc(s.name)} — ${esc(lClasses(l))} — ${esc(lTeachers(l))}${c.paksa ? ' — ⚠ Dipaksa letak: ' + esc(c.paksaSebab || 'langgar penapis') : ''}"><b>${esc(s.short)}</b>${esc(line2)}${r && type !== 'room' ? '<br>' + esc(r.short) : ''}${c.locked && interactive ? '<span class="lk">🔒</span>' : ''}${c.paksa ? '<span class="pk" title="Kad dipaksa letak — melanggar penapis. Susun semula jika boleh.">⚠</span>' : ''}</div>`;
       });
       if (!c && obj && interactive) h += `<button class="slot-toggle" type="button" data-slot-toggle aria-label="${off ? 'Buka blok' : 'Blok'} ${esc(d)}, waktu ${p + 1}" title="${off ? 'Buka blok' : 'Blok'}">${off ? '🔓' : ''}</button>`;
       h += '</td>';
@@ -2289,7 +2299,7 @@ function gridHTMLUnion(type, id, interactive) {
         const line2 = type === 'teacher' ? lClassesShort(l) : lClassesShort(l) + ' · ' + lTeachersShort(l);
         const idx = DB.cards.indexOf(cc);
         const iv = selangKadCtx(ctx, cc);
-        h += `<div class="cc" ${interactive ? `draggable="true" data-idx="${idx}"` : ''} style="background:${color};color:${contrast(color)}" title="${esc(s.name)} — ${esc(lClasses(l))} — ${esc(lTeachers(l))}${iv ? ' (' + fmtMinit(iv.mula) + '–' + fmtMinit(iv.tamat) + ')' : ''}"><b>${esc(s.short)}</b>${esc(line2)}${r && type !== 'room' ? '<br>' + esc(r.short) : ''}${cc.locked && interactive ? '<span class="lk">🔒</span>' : ''}</div>`;
+        h += `<div class="cc${cc.paksa ? ' paksa' : ''}" ${interactive ? `draggable="true" data-idx="${idx}"` : ''} style="background:${color};color:${contrast(color)}" title="${esc(s.name)} — ${esc(lClasses(l))} — ${esc(lTeachers(l))}${iv ? ' (' + fmtMinit(iv.mula) + '–' + fmtMinit(iv.tamat) + ')' : ''}${cc.paksa ? ' — ⚠ Dipaksa letak: ' + esc(cc.paksaSebab || 'langgar penapis') : ''}"><b>${esc(s.short)}</b>${esc(line2)}${r && type !== 'room' ? '<br>' + esc(r.short) : ''}${cc.locked && interactive ? '<span class="lk">🔒</span>' : ''}${cc.paksa ? '<span class="pk" title="Kad dipaksa letak — melanggar penapis. Susun semula jika boleh.">⚠</span>' : ''}</div>`;
       });
       h += '</td>';
     }
@@ -2324,7 +2334,7 @@ function overviewHTML(type, list) {
         h += `<td colspan="${span}" class="${p===0?'day-start ':''}${cs.length>1?'multi ':''}${off&&!cs.length?'off':''}" data-d="${d}" data-p="${p}" data-entity="${esc(obj.id)}" data-type="${type}">`;
         cs.forEach(c => {
           const l=lessonOf(c.lessonId),s=subj(l.subjectId),color=type==='room'&&l.teacherIds[0]?teach(l.teacherIds[0]).color:s.color;
-          h += `<div class="cc" draggable="true" data-idx="${DB.cards.indexOf(c)}" style="background:${color};color:${contrast(color)}" title="${esc(s.name)} — ${esc(lClasses(l))} — ${esc(lTeachers(l))}"><b>${esc(s.short)}</b>${c.locked?'<span class="lk">🔒</span>':''}</div>`;
+          h += `<div class="cc${c.paksa ? ' paksa' : ''}" draggable="true" data-idx="${DB.cards.indexOf(c)}" style="background:${color};color:${contrast(color)}" title="${esc(s.name)} — ${esc(lClasses(l))} — ${esc(lTeachers(l))}${c.paksa ? ' — ⚠ Dipaksa letak: ' + esc(c.paksaSebab || 'langgar penapis') : ''}"><b>${esc(s.short)}</b>${c.locked?'<span class="lk">🔒</span>':''}${c.paksa ? '<span class="pk" title="Kad dipaksa letak — melanggar penapis. Susun semula jika boleh.">⚠</span>' : ''}</div>`;
         });
         if(!cs.length) h += `<button type="button" class="slot-toggle" data-slot-toggle aria-label="${esc(obj.name)}, ${esc(day)}, waktu ${p+1}">${off?'×':''}</button>`;
         h += '</td>'; if (S.breaks.includes(p+span-1)) h += '<td class="brk"><span>REHAT</span></td>'; p+=span;
@@ -2395,7 +2405,7 @@ function overviewHTMLUnion(type, list) {
         h += `<td colspan="${span}" class="${p === 0 ? 'day-start ' : ''}${cs.length > 1 ? 'multi ' : ''}${clash}" data-d="${d}" data-p="${p}" data-entity="${esc(obj.id)}" data-type="${type}"${clash ? ' title="CLASH — bertindih masa sebenar"' : ''}>`;
         cs.forEach(cc => {
           const l = lessonOf(cc.lessonId), s = subj(l.subjectId), color = type === 'room' && l.teacherIds[0] ? teach(l.teacherIds[0]).color : s.color;
-          h += `<div class="cc" draggable="true" data-idx="${DB.cards.indexOf(cc)}" style="background:${color};color:${contrast(color)}" title="${esc(s.name)} — ${esc(lClasses(l))} — ${esc(lTeachers(l))}"><b>${esc(s.short)}</b>${cc.locked ? '<span class="lk">🔒</span>' : ''}</div>`;
+          h += `<div class="cc${cc.paksa ? ' paksa' : ''}" draggable="true" data-idx="${DB.cards.indexOf(cc)}" style="background:${color};color:${contrast(color)}" title="${esc(s.name)} — ${esc(lClasses(l))} — ${esc(lTeachers(l))}${cc.paksa ? ' — ⚠ Dipaksa letak: ' + esc(cc.paksaSebab || 'langgar penapis') : ''}"><b>${esc(s.short)}</b>${cc.locked ? '<span class="lk">🔒</span>' : ''}${cc.paksa ? '<span class="pk" title="Kad dipaksa letak — melanggar penapis. Susun semula jika boleh.">⚠</span>' : ''}</div>`;
         });
         h += '</td>';
       }
@@ -2409,7 +2419,11 @@ function unplacedMove(lessonId,len) {
   const u=bundleUnits(buildCtx(0),units).find(u=>u.len===len && (u.lessonId===lessonId || u.members?.some(m=>m.lessonId===lessonId)));
   return u ? {card:null,lessonId,len,members:u.members || [u]} : null;
 }
-function suggestedSlots(move) {
+// v34 — paksa=true: abaikan penapis LEMBUT (penapis guru harian) dan peraturan
+// GABUNGAN (pasangan mesti selari), tetapi KEKAL semak conflicts KERAS
+// (bertindih guru/bilik/kelas, waktu rehat, jurang rehat, slot tidak boleh).
+// Paksa letak TIDAK boleh langgar clash keras — itu tetap ditolak.
+function suggestedSlots(move, paksa) {
   if(!move || generating) return [];
   const ctx=buildCtx(0),occ=emptyOcc();DB.cards.forEach(c=>occAdd(occ,ctx,c,1));
   const members=move.members || [{lessonId:move.lessonId,len:move.len}], slots=[];
@@ -2419,14 +2433,17 @@ function suggestedSlots(move) {
       const l=ctx.lmap[m.lessonId];
       if(!l || !remainingParts(l,DB.cards).includes(move.len)){ok=false;break;}
       // Any already placed partner must stay aligned; never split a combination.
-      const aligned=DB.lessons.filter(o=>o.id!==l.id && l.group && o.group && l.classIds.some(id=>o.classIds.includes(id)&&!groupsClash(l.group,o.group,ctx.cMap[id])));
-      if(aligned.some(o=>!members.some(x=>x.lessonId===o.id)&&DB.cards.some(c=>c.lessonId===o.id&&c.len===move.len)&&!DB.cards.some(c=>c.lessonId===o.id&&c.len===move.len&&c.day===d&&c.period===p))){ok=false;break;}
+      // (v34: dilangkau bila paksa — pengguna sedar gabungan akan terpisah.)
+      if(!paksa) {
+        const aligned=DB.lessons.filter(o=>o.id!==l.id && l.group && o.group && l.classIds.some(id=>o.classIds.includes(id)&&!groupsClash(l.group,o.group,ctx.cMap[id])));
+        if(aligned.some(o=>!members.some(x=>x.lessonId===o.id)&&DB.cards.some(c=>c.lessonId===o.id&&c.len===move.len)&&!DB.cards.some(c=>c.lessonId===o.id&&c.len===move.len&&c.day===d&&c.period===p))){ok=false;break;}
+      }
       const cf=conflicts(occ,ctx,m.lessonId,move.len,d,p);
       if(!cf || cf.length){ok=false;break;}
       const c={lessonId:m.lessonId,len:move.len,day:d,period:p,locked:true};occAdd(occ,ctx,c,1);added.push(c);
     }
     const teachers=new Set(added.flatMap(c=>ctx.lmap[c.lessonId].teacherIds));
-    if(ok) for(const tid of teachers) {
+    if(ok && !paksa) for(const tid of teachers) {
       const cards=teacherDayCards(occ,ctx,tid,d);
       if(teacherDayIssue(ctx,tid,cards) || (ctx.filters.minEnabled && (occ.tDay[tid+':'+d]||0)<ctx.filters.minDay)){ok=false;break;}
     }
@@ -2435,10 +2452,126 @@ function suggestedSlots(move) {
   }
   return slots;
 }
-function placeSuggested(move,d,p) {
-  if(!suggestedSlots(move).some(s=>s.day===d&&s.period===p)) return false;
-  (move.members || [{lessonId:move.lessonId}]).forEach(m=>DB.cards.push({lessonId:m.lessonId,len:move.len,day:d,period:p,locked:false}));
+function placeSuggested(move,d,p,paksa) {
+  if(!suggestedSlots(move,paksa).some(s=>s.day===d&&s.period===p)) return false;
+  // v35/v36 — Kad dipaksa letak ditanda paksa:true supaya berkelip (alert
+  // langgar penapis) + paksaSebab simpan filter yang dilanggar (untuk tooltip
+  // dan Semakan data).
+  const sebabPaksa=paksa ? sebabTolakPaksa(move,d,p) : '';
+  (move.members || [{lessonId:move.lessonId}]).forEach(m=>DB.cards.push({lessonId:m.lessonId,len:move.len,day:d,period:p,locked:false, ...(paksa ? {paksa:true, paksaSebab:sebabPaksa} : {})}));
   selectedUnplaced=null;save();render();return true;
+}
+// v35 — Semak sama ada kad pada kedudukan semasa melanggar penapis lembut/gabungan.
+// Digunakan selepas kad dialih (seret) untuk kemas kini tanda paksa. Pulangkan
+// true jika langgar (patut berkelip), false jika patuh. Clash keras juga dikira
+// langgar (kad itu memang salah letak).
+// PENTING — logik marginal: kad hanya dikira langgar jika TANPA kad ini guru
+// masih dalam had, tetapi DENGAN kad ini guru melebihi had. Kalau guru sudah
+// melebihi had kerana kad LAIN, kad ini bukan penyebabnya — jangan tandakan
+// (elak kad biasa yang tidak bersalah turut berkelip).
+function langgarPenapis(c) {
+  const ctx=buildCtx(0);
+  if(!ctx.lmap[c.lessonId]) return false;
+  const occ=emptyOcc();
+  DB.cards.forEach(x=>{ if(x!==c) occAdd(occ,ctx,x,1); });
+  const cf=conflicts(occ,ctx,c.lessonId,c.len,c.day,c.period);
+  if(!cf || cf.length) return true;
+  return sebabLanggar(c).length>0;
+}
+// v36 — Senarai pelanggaran penapis LEMBUT untuk satu kad pada satu slot.
+// occ TIDAK mengandungi kad itu (kad dicadang / kad yang disemak). Pulangkan
+// array objek {jenis, teks, ...butiran} — jenis: 'maxDay' | 'berturut' |
+// 'rehat' | 'minDay' | 'gabungan'. Logik MARGINAL (v35): kad hanya dikira
+// langgar jika TANPA kad ini guru masih dalam had, tetapi DENGAN kad ini guru
+// melebihi had — elak kad biasa yang tidak bersalah turut ditanda.
+function pelanggaranLembut(occ, ctx, lessonId, len, d, p) {
+  const l=ctx.lmap[lessonId]; if(!l) return [];
+  const out=[];
+  const c={lessonId, len, day:d, period:p};
+  for(const tid of l.teacherIds) {
+    if(!ctx.tMap[tid]) continue;
+    const f=ctx.filters, t=ctx.tMap[tid];
+    const lim=Math.min(t.maxDay || Infinity, f.maxEnabled ? f.maxDay : Infinity);
+    const bebanTanpa=occ.tDay[tid+':'+d] || 0;
+    if(bebanTanpa<=lim && bebanTanpa+len>lim) out.push({jenis:'maxDay', guru:t.name, had:lim, beban:bebanTanpa+len, teks:'guru ' + t.name + ' melebihi maksimum harian (' + (bebanTanpa+len) + ' > ' + lim + ' waktu)'});
+    const cardsTanpa=teacherDayCards(occ,ctx,tid,d);
+    if(!teacherDayIssue(ctx,tid,cardsTanpa)) {
+      const cardsDengan=teacherDayCards(occ,ctx,tid,d,c);
+      const isu=teacherDayIssue(ctx,tid,cardsDengan);
+      if(isu && isu!=='melebihi maksimum harian') {
+        const jenis=isu.includes('berturut-turut') ? 'berturut' : 'rehat';
+        out.push({jenis, guru:t.name, teks:'guru ' + t.name + ' ' + isu});
+      }
+    }
+    if(f.minEnabled && bebanTanpa+len<f.minDay) out.push({jenis:'minDay', guru:t.name, minima:f.minDay, beban:bebanTanpa+len, teks:'guru ' + t.name + ' di bawah minima ' + f.minDay + ' waktu sehari (' + (bebanTanpa+len) + ' waktu sahaja)'});
+  }
+  if(l.group) {
+    const aligned=DB.lessons.filter(o=>o.id!==l.id && o.group && l.classIds.some(id=>o.classIds.includes(id)&&!groupsClash(l.group,o.group,ctx.cMap[id])));
+    for(const o of aligned) {
+      const kadPasangan=DB.cards.filter(x=>x.lessonId===o.id&&x.len===len);
+      const selari=kadPasangan.some(x=>x.day===d&&x.period===p);
+      if(kadPasangan.length && !selari) {
+        const kp=kadPasangan[0];
+        out.push({jenis:'gabungan', pasangan:subj(o.subjectId).short + ' (' + lClassesShort(o) + ')', hariPasangan:DB.settings.days[kp.day], waktuPasangan:kp.period+1, teks:'gabungan ' + subj(o.subjectId).short + ' (' + lClassesShort(o) + ') sudah diletak di ' + DB.settings.days[kp.day] + ' waktu ' + (kp.period+1)});
+      }
+    }
+  }
+  return out;
+}
+// v34/v36 — Sebab slot ditolak penapis lembut/gabungan (untuk dialog Paksa letak).
+// Pulangkan teks sebab; '' jika slot sebenarnya OK atau ada clash keras.
+function sebabTolakPaksa(move, d, p) {
+  const ctx=buildCtx(0), occ=emptyOcc();
+  DB.cards.forEach(c=>occAdd(occ,ctx,c,1));
+  const members=move.members || [{lessonId:move.lessonId,len:move.len}];
+  const sebab=[];
+  for(const m of members) {
+    sebab.push(...pelanggaranLembut(occ,ctx,m.lessonId,move.len,d,p).map(v=>v.teks));
+  }
+  return sebab.join('; ') || 'penapis guru/gabungan';
+}
+// v36 — Senarai pelanggaran penapis lembut untuk kad yang SUDAH diletak.
+// Pulangkan array pelanggaran (kosong = patuh). Digunakan oleh menu kad dan
+// modal cadangan supaya Naim tahu filter apa yang dilanggar.
+function sebabLanggar(c) {
+  const ctx=buildCtx(0);
+  const occ=emptyOcc();
+  DB.cards.forEach(x=>{ if(x!==c) occAdd(occ,ctx,x,1); });
+  return pelanggaranLembut(occ,ctx,c.lessonId,c.len,c.day,c.period);
+}
+// v36 — Senarai slot yang PATUH semua penapis untuk kad ini (cadangan susun semula).
+function slotPatuhUntuk(c) {
+  const ctx=buildCtx(0);
+  const occ=emptyOcc();
+  DB.cards.forEach(x=>{ if(x!==c) occAdd(occ,ctx,x,1); });
+  if(!ctx.lmap[c.lessonId]) return [];
+  const out=[];
+  for(let d=0; d<ctx.D; d++) for(let p=0; p+c.len<=ctx.P; p++) {
+    if(d===c.day && p===c.period) continue;
+    const cf=conflicts(occ,ctx,c.lessonId,c.len,d,p);
+    if(!cf || cf.length) continue;
+    if(pelanggaranLembut(occ,ctx,c.lessonId,c.len,d,p).length) continue;
+    out.push({day:d, period:p});
+  }
+  return out;
+}
+// v34 — Cuba letak kad; jika penapis lembut/gabungan menolak tetapi tiada clash
+// keras, tanya pengguna sama ada nak PAKSA letak. Pulangkan true jika kad
+// diletak ATAU dialog paksa ditunjuk (sudah diurus); false jika slot memang
+// tidak boleh (clash keras / rehat) — pemanggil tunjuk mesej ralat biasa.
+function cubaLetakPaksa(move, d, p) {
+  if(placeSuggested(move,d,p)) { toast('Kad diletakkan bersama & dikunci 🔒'); return true; }
+  const bolehPaksa=suggestedSlots(move,true).some(s=>s.day===d&&s.period===p);
+  if(!bolehPaksa) return false;
+  const sebab=sebabTolakPaksa(move,d,p);
+  const l=lessonOf(move.lessonId);
+  const hari=DB.settings.days[d] || ('Hari ' + (d+1));
+  openModal(`<h3>Paksa letak kad?</h3><p>Slot <b>${esc(hari)} waktu ${p+1}</b> tidak mematuhi <b>${esc(sebab)}</b>, tetapi <b>tiada clash</b> guru/bilik/kelas dan bukan waktu rehat.</p><p class="muted">${l ? esc(subj(l.subjectId).name) + ' (' + esc(lClasses(l)) + ') · ' + esc(lTeachers(l)) + ' · ' + move.len + ' waktu' : ''}</p><div class="actions"><button class="btn" onclick="closeModal()">Batal</button><button class="btn pri" id="paksaLetakBtn">Paksa letak</button></div>`);
+  $('#paksaLetakBtn').onclick=()=>{
+    if(placeSuggested(move,d,p,true)) { closeModal(); toast('Kad diletakkan (penapis diabaikan) & dikunci 🔒'); }
+    else { closeModal(); toast('Slot tidak lagi boleh digunakan. Jadual tidak diubah.'); }
+  };
+  return true;
 }
 function bestSlot(move,slots) {
   if(!slots.length) return null;
@@ -2547,7 +2680,15 @@ function placeDroppedCard(move, d, p, removeCollisions = false, ignoreCollisions
     const removed = new Set(result.collisions || []);
     DB.cards = DB.cards.filter(c => !removed.has(c));
   }
-  if (move.card) groupMates(move.card).forEach(c => { c.day = d; c.period = p; });
+  if (move.card) {
+    groupMates(move.card).forEach(c => { c.day = d; c.period = p; });
+    // v35/v36 — Kad dialih: HANYA kad yang sudah bertanda paksa disemak semula.
+    // Patuh -> buang tanda paksa (berhenti berkelip); masih langgar -> kekal
+    // tanda + kemas kini sebabnya. Kad biasa TIDAK ditanda bila dialih — elak
+    // positif palsu (guru mungkin sudah melebihi had kerana kad paksa lain,
+    // bukan kerana kad biasa ini).
+    groupMates(move.card).forEach(c => { if(!c.paksa) return; const sb=sebabLanggar(c); if(sb.length) { c.paksaSebab=sb.map(v=>v.teks).join('; '); } else { delete c.paksa; delete c.paksaSebab; } });
+  }
   else DB.cards.push({ lessonId: move.lessonId, day: d, period: p, len: move.len, locked: false });
   save(); render();
   return true;
@@ -2571,7 +2712,7 @@ function bindGrid() {
   document.querySelectorAll('[data-slot-toggle]').forEach(el => el.addEventListener('click', () => {
     const td = el.closest('td');
     if (!td) return;
-    if(selectedUnplaced){if(targetMatches(td,selectedUnplaced)&&placeSuggested(selectedUnplaced,+td.dataset.d,+td.dataset.p))toast('Kad diletakkan bersama & dikunci 🔒');else toast('Slot ini tidak sesuai.');return;}
+    if(selectedUnplaced){if(!targetMatches(td,selectedUnplaced)){toast('Kad bukan untuk baris ini.');return;} if(!cubaLetakPaksa(selectedUnplaced,+td.dataset.d,+td.dataset.p)) toast('Slot ini tidak sesuai.');return;}
     toggleSlotBlock(td.dataset.type || viewState.type, td.dataset.entity || viewState.id, +td.dataset.d, +td.dataset.p);
   }));
   document.querySelectorAll('.cc[data-idx], .chip[data-new]').forEach(el => {
@@ -2595,7 +2736,7 @@ function bindGrid() {
       e.preventDefault(); if (!drag) return;
       const move = { ...drag }, d = +td.dataset.d, p = +td.dataset.p;
       if(!targetMatches(td,move)){drag=null;toast('Kad bukan untuk baris ini.');return;}
-      if(move.members){drag=null;if(placeSuggested(move,d,p))toast('Kad diletakkan bersama & dikunci 🔒');else{toast('Slot tidak mematuhi penapis atau gabungan.');render();}return;}
+      if(move.members){drag=null;if(!cubaLetakPaksa(move,d,p)){toast('Slot tidak mematuhi penapis atau gabungan.');render();}return;}
       const r = canDrop(move.lessonId, move.len, d, p, move.card);
       drag = null;
       document.querySelectorAll('.drop-ok,.drop-bad').forEach(x => x.classList.remove('drop-ok', 'drop-bad'));
@@ -2608,10 +2749,47 @@ function bindGrid() {
 function cardMenu(c) {
   if (!c) return;
   const l = lessonOf(c.lessonId), s = subj(l.subjectId);
+  // v36 — Kad paksa: tunjuk filter yang dilanggar + butang cadangan betulkan.
+  const langgar = c.paksa ? sebabLanggar(c) : [];
+  const sebabTeks = langgar.map(v=>v.teks).join('; ') || c.paksaSebab || '';
   openModal(`<h3>${esc(s.name)}</h3><p class="muted">${esc(lClasses(l))} · ${esc(lTeachers(l))}${room(l.roomId) ? ' · ' + esc(room(l.roomId).name) : ''}<br>${esc(DB.settings.days[c.day])}, waktu ${c.period + 1}${c.len > 1 ? '–' + (c.period + c.len) : ''}</p>
+    ${c.paksa ? `<div style="background:#fff7e6;border:1px solid #f59e0b;border-radius:10px;padding:10px 12px;margin:10px 0"><b>⚠ Kad ini dipaksa letak — melanggar penapis:</b><ul style="margin:6px 0 8px 18px">${langgar.length ? langgar.map(v=>'<li>' + esc(v.teks) + '</li>').join('') : '<li>' + esc(sebabTeks || 'langgar penapis') + '</li>'}</ul><button class="btn pri" id="cmCadangan" style="width:100%">Lihat cadangan betulkan</button></div>` : ''}
     <div class="actions"><button class="btn danger" id="cmDel">Buang dari jadual</button><button class="btn" id="cmLock">${c.locked ? '🔓 Buka kunci' : '🔒 Kunci'}</button><button class="btn" onclick="closeModal()">Tutup</button></div>`);
   $('#cmDel').onclick = () => { DB.cards.splice(DB.cards.indexOf(c), 1); save(); closeModal(); render(); };
   $('#cmLock').onclick = () => { c.locked = !c.locked; save(); closeModal(); render(); };
+  const btnCad = $('#cmCadangan');
+  if (btnCad) btnCad.onclick = () => tunjukCadanganPaksa(c);
+}
+// v36 — Modal cadangan betulkan kad paksa: filter yang dilanggar + slot patuh
+// (boleh tekan untuk pindah terus) + penapis mana yang boleh dilonggarkan.
+function tunjukCadanganPaksa(c) {
+  const l = lessonOf(c.lessonId), s = subj(l.subjectId);
+  const langgar = sebabLanggar(c);
+  const slots = slotPatuhUntuk(c);
+  const nasihat = v => {
+    if (v.jenis === 'maxDay') return `Naikkan had maksimum harian guru ${v.guru} (semasa: ${v.had} waktu sehari) — dalam paparan 4 Guru, tekan Ubah pada guru itu; atau longgarkan dalam Penapis khas guru (Maks harian).`;
+    if (v.jenis === 'berturut') return `Longgarkan had berturut-turut guru ${v.guru} (Penapis khas guru > Had berturut-turut), atau pindahkan kad ini supaya tidak bersebelahan dengan kad ${v.guru} yang lain.`;
+    if (v.jenis === 'rehat') return `Kurangkan keperluan rehat antara kelas guru ${v.guru} (Penapis khas guru), atau pindahkan kad ini supaya ada rehat secukupnya sebelum/selepas kelas lain.`;
+    if (v.jenis === 'minDay') return `Turunkan minima harian guru ${v.guru} (semasa: ${v.minima} waktu sehari, Penapis khas guru), atau tambah lagi waktu guru ini pada hari yang sama.`;
+    if (v.jenis === 'gabungan') return `Pindahkan kad pasangan ${v.pasangan} dari ${v.hariPasangan} waktu ${v.waktuPasangan} ke slot yang sama dengan kad ini, atau pindahkan kad ini ke ${v.hariPasangan} waktu ${v.waktuPasangan}.`;
+    return '';
+  };
+  openModal(`<h3>Cadangan betulkan — ${esc(s.name)} (${esc(lClassesShort(l))})</h3>
+    <p class="muted">${esc(DB.settings.days[c.day])}, waktu ${c.period + 1}${c.len > 1 ? '–' + (c.period + c.len) : ''} · ${esc(lTeachers(l))}</p>
+    <p><b>Filter yang dilanggar:</b></p>
+    <ul style="margin:4px 0 10px 18px">${langgar.length ? langgar.map(v=>'<li>' + esc(v.teks) + '</li>').join('') : '<li>Kad ini sudah patuh penapis (tanda paksa boleh dibuang dengan mengalihkannya).</li>'}</ul>
+    <p><b>Cadangan susun semula (slot patuh penapis — tekan untuk pindah):</b></p>
+    ${slots.length ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px">${slots.slice(0, 8).map(sl=>`<button class="btn" data-pindah="${sl.day}:${sl.period}">${esc(DB.settings.days[sl.day])} W${sl.period + 1}${c.len > 1 ? '–' + (sl.period + c.len) : ''}</button>`).join('')}</div>` : '<p class="muted">Tiada slot yang patuh semua penapis — longgarkan salah satu penapis di bawah.</p>'}
+    <p><b>Atau longgarkan penapis yang dilanggar:</b></p>
+    <ul style="margin:4px 0 10px 18px">${langgar.length ? langgar.map(v=>'<li>' + esc(nasihat(v)) + '</li>').join('') : '<li>Tiada penapis perlu dilonggarkan.</li>'}</ul>
+    <div class="actions"><button class="btn" onclick="closeModal()">Tutup</button></div>`);
+  document.querySelectorAll('[data-pindah]').forEach(b => {
+    b.onclick = () => {
+      const [d, p] = b.dataset.pindah.split(':').map(Number);
+      if (placeDroppedCard({ card: c, lessonId: c.lessonId, len: c.len }, d, p)) { closeModal(); toast('Kad dipindah ke ' + DB.settings.days[d] + ' waktu ' + (p + 1) + ' — patuh penapis ✓'); }
+      else { closeModal(); toast('Slot tidak lagi boleh digunakan. Jadual tidak diubah.'); }
+    };
+  });
 }
 function printAll() {
   const list = viewState.type === 'class' ? DB.classes : viewState.type === 'teacher' ? DB.teachers : DB.rooms;
