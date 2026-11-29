@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbzsuyXrn6IpMIdfY5Sv9EmRyOJrc8TUIWos71vD4ikZoI_pv14pKUnFlmgJz7Kri4i6/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -510,6 +510,10 @@ else root.ReliefEngine=api;
    DATA MODEL
    lesson = { id, classIds:[], subjectId, teacherIds:[], roomId, perWeek (jumlah waktu), len, minBlok, maxBlok }
    (v25: minBlok/maxBlok = blok minima/maksima serentak sehari, 1-4; len = minBlok)
+   (v28: Masa berantai — hanya Tamat boleh diubah manual; Mula waktu seterusnya
+    ikut automatik Tamat waktu sebelumnya (W1 Mula = mula sekolah, boleh diubah);
+    lajur Tempoh tunjuk minit Mula–Tamat setiap waktu; butang "Rapatkan masa"
+    tutup semua jurang. Mula W2+ adalah readonly dalam UI.)
    (v26: setWaktu[i] = { nama, periods, times:[{s,e}], breaks:[indeks selepas waktu — LEGASI, KP2027/fail lama sahaja], rehatSlots:[indeks waktu itu sendiri jadi REHAT] };
     v27: "Rehat selepas" DIBUANG dari UI — pengguna HANYA tick "Waktu rehat". rehatSlots = waktu rehat (cth W5 = 09:30-10:00), tiada kad boleh masuk/merentasi; kad bertindih rehat dipadam semasa Simpan.
     breaks = jurang rehat selepas waktu (cth rehat 30 min selepas W4) — hanya dari pratetap KP2027 / fail lama, bukan tetapan pengguna.)
@@ -914,22 +918,25 @@ const VIEWS = {
     </div></div>
     <div class="row" style="margin-top:14px"><button class="btn" onclick="autoTimes()">Kira semula masa automatik</button><button class="btn pri" onclick="saveSettings()">Simpan</button></div></div>
     <div class="card"><h3>🕐 Set Waktu Operasi <span class="muted">(maks 10 set — ikut tahap / sesi)</span></h3>
-    <p class="muted">Setiap kelas guna <b>SATU set waktu</b> (dipilih di paparan Kelas). Kelas berlainan set boleh ada waktu operasi, rehat dan tempoh yang berbeza. <b>Rehat ditetapkan dengan tick:</b> tandakan <b>"Waktu rehat"</b> pada waktu yang sepatutnya jadi REHAT (cth Waktu 5 = rehat 09:30–10:00) — lajur itu sendiri jadi REHAT dalam jadual, dan <b>tiada kad boleh masuk waktu rehat</b>. Guru tidak akan clash kerana semakan clash guna <b>masa sebenar</b> (jam:minit), bukan nombor waktu.</p>
+    <p class="muted">Setiap kelas guna <b>SATU set waktu</b> (dipilih di paparan Kelas). Kelas berlainan set boleh ada waktu operasi, rehat dan tempoh yang berbeza. <b>Rehat ditetapkan dengan tick:</b> tandakan <b>"Waktu rehat"</b> pada waktu yang sepatutnya jadi REHAT (cth Waktu 5 = rehat 09:30–10:00) — lajur itu sendiri jadi REHAT dalam jadual, dan <b>tiada kad boleh masuk waktu rehat</b>. <b>Masa berantai:</b> hanya <b>Tamat</b> boleh diubah manual — <b>Mula</b> waktu seterusnya ikut automatik Tamat waktu sebelumnya (cth W1 tamat 08:00, W2 mula 08:00). Mula Waktu 1 (mula sekolah) boleh diubah. Lajur <b>Tempoh</b> tunjuk minit setiap waktu. Guru tidak akan clash kerana semakan clash guna <b>masa sebenar</b> (jam:minit), bukan nombor waktu.</p>
     <div class="row" style="margin-bottom:12px"><button class="btn" onclick="applyKpTimes('rendah')">KP2027 Rendah (12 waktu)</button><button class="btn" onclick="applyKpTimes('menengah')">KP2027 Menengah (11 waktu)</button></div>
     <p class="muted">Pratetap KP2027 (Pendidikan Khas, JPN Johor): hari Isnin–Jumaat (Set 1 sahaja). Rendah: W4 09:00–09:15 (Pembentukan Karakter), kemudian jurang masa 09:15–09:45 (rehat) sebelum W5. Menengah: W4 09:00–09:30, jurang 09:30–09:50 sebelum W5. Masa Selasa–Jumaat Menengah sebenar 15 minit lebih awal — susunan subjek dan guru tetap betul. Untuk jadikan satu waktu itu sendiri rehat, tandakan "Waktu rehat" pada waktu berkenaan.</p>
     ${s.setWaktu.map((st, si) => `
     <div class="card" style="margin-top:12px">
       <div class="row" style="align-items:flex-end">
         <div style="flex:1"><label>Nama set ${si + 1}${si === 0 ? ' (Waktu Utama)' : ''}</label><input class="sw_nama" data-set="${si}" value="${esc(st.nama)}"></div>
+        <div><button class="btn sm" onclick="rapatkanMasa(${si})" title="Mula setiap waktu ikut Tamat waktu sebelumnya — tutup semua jurang">🔗 Rapatkan masa</button></div>
         <div><button class="btn sm" onclick="tambahWaktuSet(${si})">+ Tambah waktu</button></div>
         ${si > 0 ? `<div><button class="btn sm danger" onclick="padamSetWaktu(${si})">Padam set</button></div>` : ''}
       </div>
-      <table class="list" style="margin-top:10px"><tr><th>Waktu</th><th>Mula</th><th>Tamat</th><th>Waktu rehat</th><th></th></tr>
+      <table class="list" style="margin-top:10px"><tr><th>Waktu</th><th>Mula</th><th>Tamat</th><th>Tempoh</th><th>Waktu rehat</th><th></th></tr>
       ${st.times.map((t, i) => {
         const adaWaktuRehat = (st.rehatSlots || []).includes(i);
+        const tempoh = jurangMinit(t.s, t.e);
         return `<tr><td><b>${i + 1}</b></td>
-          <td><input type="time" class="t_s" data-set="${si}" data-i="${i}" value="${t.s}" onchange="kemasKiniRehat(${si})"></td>
-          <td><input type="time" class="t_e" data-set="${si}" data-i="${i}" value="${t.e}" onchange="kemasKiniRehat(${si})"></td>
+          <td><input type="time" class="t_s" data-set="${si}" data-i="${i}" value="${t.s}" ${i > 0 ? 'readonly title="Auto — ikut Tamat waktu sebelumnya"' : 'title="Mula sekolah"'} onchange="kemasKiniRehat(${si})"></td>
+          <td><input type="time" class="t_e" data-set="${si}" data-i="${i}" value="${t.e}" onchange="tetapTamatSet(${si}, ${i})"></td>
+          <td><span class="sw_tempoh" data-set="${si}" data-i="${i}">${tempoh != null && tempoh >= 0 ? tempoh + ' minit' : '—'}</span></td>
           <td><input type="checkbox" class="t_r" data-set="${si}" data-i="${i}" ${adaWaktuRehat ? 'checked' : ''} onchange="kemasKiniRehat(${si})" title="Waktu ini sendiri jadi REHAT (tiada pelajaran)"></td>
           <td>${st.times.length > 1 ? `<button class="btn sm" onclick="padamWaktuSet(${si}, ${i})" title="Padam waktu ini">×</button>` : ''}</td></tr>`;
       }).join('')}
@@ -1265,6 +1272,7 @@ function bacaSetWaktu() {
 }
 function kemasKiniRehat(si) {
   // v27 — Kemas kini ringkasan rehat sahaja (tiada lagi "Rehat selepas" / tempoh).
+  // v28 — Turut kemas kini lajur Tempoh (minit Mula–Tamat) setiap baris.
   const rows = [...document.querySelectorAll('.t_s[data-set="' + si + '"]')];
   const times = rows.map(r => {
     const i = +r.dataset.i;
@@ -1272,9 +1280,31 @@ function kemasKiniRehat(si) {
     const eEl = document.querySelector('.t_e[data-set="' + si + '"][data-i="' + i + '"]');
     return { s: sEl ? sEl.value : '', e: eEl ? eEl.value : '' };
   });
+  times.forEach((t, i) => {
+    const tp = document.querySelector('.sw_tempoh[data-set="' + si + '"][data-i="' + i + '"]');
+    if (tp) { const m = jurangMinit(t.s, t.e); tp.textContent = (m != null && m >= 0) ? m + ' minit' : '—'; }
+  });
   const rehatSlots = [...document.querySelectorAll('.t_r[data-set="' + si + '"]:checked')].map(x => +x.dataset.i);
   const ringkas = document.querySelector('.sw_ringkas[data-set="' + si + '"]');
   if (ringkas) ringkas.textContent = ringkasanRehat({ times, rehatSlots });
+}
+// v28 — Tamat diubah manual: Mula waktu seterusnya ikut automatik Tamat waktu ini.
+function tetapTamatSet(si, i) {
+  const eEl = document.querySelector('.t_e[data-set="' + si + '"][data-i="' + i + '"]');
+  const sNext = document.querySelector('.t_s[data-set="' + si + '"][data-i="' + (i + 1) + '"]');
+  if (eEl && sNext) sNext.value = eEl.value;
+  kemasKiniRehat(si);
+}
+// v28 — Rapatkan masa: Mula setiap waktu ikut Tamat waktu sebelumnya (tutup semua jurang).
+function rapatkanMasa(si) {
+  const rows = [...document.querySelectorAll('.t_s[data-set="' + si + '"]')];
+  for (let i = 0; i + 1 < rows.length; i++) {
+    const eEl = document.querySelector('.t_e[data-set="' + si + '"][data-i="' + i + '"]');
+    const sNext = document.querySelector('.t_s[data-set="' + si + '"][data-i="' + (i + 1) + '"]');
+    if (eEl && sNext) sNext.value = eEl.value;
+  }
+  kemasKiniRehat(si);
+  toast('Masa dirapatkan — setiap waktu bermula sejurus waktu sebelumnya tamat.');
 }
 function tambahSetWaktu() {
   bacaSetWaktu();
@@ -1309,6 +1339,8 @@ function padamWaktuSet(si, i) {
   st.breaks = st.breaks.filter(b => b !== i).map(b => b > i ? b - 1 : b);
   // v26 — Waktu rehat: padam dan anjak indeks sama seperti breaks.
   st.rehatSlots = (st.rehatSlots || []).filter(b => b !== i).map(b => b > i ? b - 1 : b);
+  // v28 — Rapatkan semula masa selepas padam (Mula ikut Tamat sebelumnya).
+  for (let k = 0; k + 1 < st.times.length; k++) st.times[k + 1].s = st.times[k].e;
   st.periods = st.times.length;
   save(); render();
 }
