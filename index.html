@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwdoYM-eUxroho7hekY_Yl1c9b6Q4-mrd-bGBWWnbxEh3hPkdWfWGe23FyqHb8hW_lD/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -276,12 +276,11 @@ table.tt td.best-slot .slot-toggle::after{content:'⭐';font-size:12px}
     <button class="nav" data-v="home"><span class="n">⌂</span>Utama</button>
     <button class="nav" data-v="sheet"><span class="n">⇪</span>Google Sheet</button>
     <button class="nav" data-v="settings"><span class="n">1</span>Maklumat Asas</button>
-    <button class="nav" data-v="subjects"><span class="n">2</span>Subjek</button>
-    <button class="nav" data-v="classes"><span class="n">3</span>Kelas</button>
-    <button class="nav" data-v="rooms"><span class="n">4</span>Bilik</button>
-    <button class="nav" data-v="teachers"><span class="n">5</span>Guru</button>
-    <button class="nav" data-v="lessons"><span class="n">6</span>Pelajaran</button>
-    <button class="nav" data-v="generate"><span class="n">7</span>Semak &amp; Jana</button>
+    <button class="nav" data-v="classes"><span class="n">2</span>Kelas</button>
+    <button class="nav" data-v="rooms"><span class="n">3</span>Bilik</button>
+    <button class="nav" data-v="teachers"><span class="n">4</span>Guru</button>
+    <button class="nav" data-v="lessons"><span class="n">5</span>Pelajaran</button>
+    <button class="nav" data-v="generate"><span class="n">6</span>Semak &amp; Jana</button>
     <button class="nav" data-v="view"><span class="n">▦</span>Jadual Waktu</button>
     <button class="nav" data-v="relief"><span class="n">🔄</span>Relief</button>
     <div class="foot">Data disimpan dalam peranti anda.<br>Berfungsi tanpa internet.</div>
@@ -769,6 +768,7 @@ function go(v) {
   if (v !== 'auth' && !getSession()) v = 'auth';
   // v13 — pintu kod sekolah: tanpa kod, semua paparan lain dikunci ke gate.
   if (v !== 'gate' && v !== 'auth' && !DB.settings.kodSekolah) v = 'gate';
+  if (v === 'subjects') v = 'lessons'; // v31 — Subjek digabung ke dalam Pelajaran.
   current = v;
   document.querySelectorAll('.nav').forEach(b => b.classList.toggle('on', b.dataset.v === v));
   $('#side').classList.remove('open');
@@ -853,7 +853,7 @@ const VIEWS = {
       <p class="muted">Sambung Google Sheet hasil eksport aSc TimeTables dan jadual lengkap sekolah terus terpapar. Atau bina sendiri langkah demi langkah dan tekan <b>Jana</b>.</p>
       <div class="row" style="margin-top:10px"><button class="btn pri big" onclick="go('sheet')">🔗 Sambung Google Sheet</button>${placed ? `<button class="btn big" onclick="go('view')">▦ Lihat jadual</button>` : ''}</div>
       <div class="steps">
-        ${[['settings','1. Maklumat Asas','Nama sekolah, hari, waktu'],['subjects','2. Subjek','Senarai mata pelajaran'],['classes','3. Kelas','Senarai kelas'],['rooms','4. Bilik','Makmal, gelanggang (pilihan)'],['teachers','5. Guru','Warna, masa tidak hadir'],['lessons','6. Pelajaran','Siapa ajar apa, berapa waktu'],['generate','7. Semak & Jana','Jana jadual automatik'],['view','Jadual Waktu','Lihat, ubah & cetak']].map(s => `<div class="step" onclick="go('${s[0]}')"><b>${s[1]}</b><p>${s[2]}</p></div>`).join('')}
+        ${[['settings','1. Maklumat Asas','Nama sekolah, hari, waktu'],['classes','2. Kelas','Senarai kelas'],['rooms','3. Bilik','Makmal, gelanggang (pilihan)'],['teachers','4. Guru','Warna, masa tidak hadir'],['lessons','5. Pelajaran','Subjek, siapa ajar apa, berapa waktu'],['generate','6. Semak & Jana','Jana jadual automatik'],['view','Jadual Waktu','Lihat, ubah & cetak']].map(s => `<div class="step" onclick="go('${s[0]}')"><b>${s[1]}</b><p>${s[2]}</p></div>`).join('')}
       </div></div>
     <div class="stats">
       <div class="stat"><b>${DB.subjects.length}</b><span>Subjek</span></div>
@@ -949,14 +949,7 @@ const VIEWS = {
       <p class="muted sw_ringkas" data-set="${si}">${ringkasanRehat(st)}</p>
       <p class="muted" style="font-size:12px">Kelas guna set ini: ${kelasGunaSet(st.nama).join(', ') || '— (tiada kelas — jadi Waktu Utama)'}</p>
     </div>`).join('')}
-    <div class="row" style="margin-top:12px"><button class="btn" onclick="tambahSetWaktu()" ${s.setWaktu.length >= 10 ? 'disabled' : ''}>+ Tambah set waktu (maks 10)</button><button class="btn pri" onclick="saveSettings()">Simpan</button></div></div>` + nextBtn('subjects', 'Seterusnya: Subjek');
-  },
-
-  subjects() {
-    return head('Subjek', 'Mata pelajaran yang diajar pada sesi ini.', `<button class="btn pri" onclick="editSubject()">+ Subjek baharu</button>`) +
-    `<div class="card">${DB.subjects.length ? `<table class="list"><tr><th>Nama</th><th>Singkatan</th><th>Waktu/minggu</th><th>Tidak boleh</th><th></th></tr>
-      ${DB.subjects.map(s => `<tr ondblclick="editLesson(null,{subjectId:'${s.id}'})" title="Dwiklik untuk tambah pelajaran subjek ini" style="cursor:pointer"><td><span class="dot" style="background:${s.color}"></span>${esc(s.name)}</td><td>${esc(s.short)}</td><td>${sumPeriods(DB.lessons.filter(l => l.subjectId === s.id))}</td><td>${Object.keys(s.off).length} slot</td>
-      <td style="text-align:right;white-space:nowrap"><button class="btn sm" onclick="editLesson(null,{subjectId:'${s.id}'})">+ Pelajaran</button> <button class="btn sm" onclick="editOff('subjects','${s.id}')">Masa</button> <button class="btn sm" onclick="editSubject('${s.id}')">Ubah</button> <button class="btn sm danger" onclick="removeItem('subjects','${s.id}')">Padam</button></td></tr>`).join('')}</table>` : '<div class="empty">Belum ada subjek.</div>'}</div>` + nextBtn('classes', 'Seterusnya: Kelas');
+    <div class="row" style="margin-top:12px"><button class="btn" onclick="tambahSetWaktu()" ${s.setWaktu.length >= 10 ? 'disabled' : ''}>+ Tambah set waktu (maks 10)</button><button class="btn pri" onclick="saveSettings()">Simpan</button></div></div>` + nextBtn('classes', 'Seterusnya: Kelas');
   },
 
   classes() {
@@ -986,7 +979,14 @@ const VIEWS = {
   lessons() {
     const fc = viewState.lf || '';
     const list = DB.lessons.filter(l => !fc || l.classIds.includes(fc) || l.teacherIds.includes(fc));
+    // v31 — Subjek digabung ke dalam Pelajaran (langkah Subjek ditutup): senarai
+    // subjek diurus di sini, di atas jadual pelajaran.
+    const kadSubjek = `<div class="card"><div class="row" style="align-items:center"><h3 style="flex:1;margin:0">Subjek</h3><button class="btn pri" onclick="editSubject()">+ Subjek baharu</button></div>
+    ${DB.subjects.length ? `<table class="list" style="margin-top:10px"><tr><th>Nama</th><th>Singkatan</th><th>Waktu/minggu</th><th>Tidak boleh</th><th></th></tr>
+      ${DB.subjects.map(s => `<tr ondblclick="editLesson(null,{subjectId:'${s.id}'})" title="Dwiklik untuk tambah pelajaran subjek ini" style="cursor:pointer"><td><span class="dot" style="background:${s.color}"></span>${esc(s.name)}</td><td>${esc(s.short)}</td><td>${sumPeriods(DB.lessons.filter(l => l.subjectId === s.id))}</td><td>${Object.keys(s.off).length} slot</td>
+      <td style="text-align:right;white-space:nowrap"><button class="btn sm" onclick="editLesson(null,{subjectId:'${s.id}'})">+ Pelajaran</button> <button class="btn sm" onclick="editOff('subjects','${s.id}')">Masa</button> <button class="btn sm" onclick="editSubject('${s.id}')">Ubah</button> <button class="btn sm danger" onclick="removeItem('subjects','${s.id}')">Padam</button></td></tr>`).join('')}</table>` : '<div class="empty">Belum ada subjek.</div>'}</div>`;
     return head('Pelajaran', 'Tetapkan kelas, subjek, guru, bilangan waktu seminggu dan blok minima/maksima serentak sehari (1–4 waktu). Contoh: BM Min 2, Max 3 — BM hanya disusun dalam blok 2 atau 3 waktu berturut-turut.', `<button class="btn" onclick="copyLessons()">Salin ke kelas lain</button><button class="btn pri" onclick="editLesson()">+ Pelajaran baharu</button>`) +
+    kadSubjek +
     `<div class="card"><div class="row" style="margin-bottom:10px"><div style="min-width:260px"><label>Tapis</label><select onchange="viewState.lf=this.value;render()">
       <option value="">Semua pelajaran</option><optgroup label="Kelas">${opts(DB.classes, fc)}</optgroup><optgroup label="Guru">${opts(DB.teachers, fc)}</optgroup></select></div></div>
     ${list.length ? `<div class="tt-wrap"><table class="list"><tr><th>Kelas</th><th>Subjek</th><th>Guru</th><th>Bilik</th><th>Waktu/minggu</th><th>Blok (Min–Max)</th><th>Disusun</th><th></th></tr>
@@ -1001,12 +1001,10 @@ const VIEWS = {
   generate() {
     const issues = checkData();
     const errs = issues.filter(i => i.lvl === 'err');
+    // v30 — Panel "Jana jadual" di ATAS sekali, penapis khas guru di bawahnya,
+    // semakan data di bawah sekali (Naim: Jana di atas, filter di bawah).
     return head('Semak data & Jana', 'Penjana akan menyusun semua pelajaran tanpa pertindihan guru, kelas atau bilik.') +
-    `<div class="card"><h3>Semakan data</h3>
-      ${issues.length ? `<ul>${issues.map(i => `<li style="margin:6px 0;color:${i.lvl === 'err' ? 'var(--red)' : 'var(--amber)'}">${i.lvl === 'err' ? '✖' : '⚠'} ${i.msg}</li>`).join('')}</ul>` : '<p class="pill ok">✔ Semua data kelihatan baik.</p>'}
-    </div>
-    ${teacherFilterHTML()}
-    <div class="card hero"><h3>Jana jadual</h3><p class="muted">Slot yang dikunci 🔒 (termasuk yang diimport dari Google Sheet) dikekalkan. Penjana hanya mengisi waktu yang belum disusun dan menyimpan keputusan terbaik.</p>
+    `<div class="card hero"><h3>Jana jadual</h3><p class="muted">Slot yang dikunci 🔒 (termasuk yang diimport dari Google Sheet) dikekalkan. Penjana hanya mengisi waktu yang belum disusun dan menyimpan keputusan terbaik.</p>
       <div class="grid2" style="max-width:640px">
         <div><label>Masa cubaan (saat)</label><input id="g_time" type="number" min="2" max="120" value="10"></div>
 
@@ -1019,7 +1017,11 @@ const VIEWS = {
         <button class="btn" onclick="unlockAll()">🔓 Buka kunci semua</button>
         <button class="btn danger" onclick="clearCards(true)">Kosongkan semua</button>
       </div>
-      <div class="progress"><i id="gbar"></i></div><p id="gmsg" class="muted"></p></div>`;
+      <div class="progress"><i id="gbar"></i></div><p id="gmsg" class="muted"></p></div>
+    ${teacherFilterHTML()}
+    <div class="card"><h3>Semakan data</h3>
+      ${issues.length ? `<ul>${issues.map(i => `<li style="margin:6px 0;color:${i.lvl === 'err' ? 'var(--red)' : 'var(--amber)'}">${i.lvl === 'err' ? '✖' : '⚠'} ${i.msg}</li>`).join('')}</ul>` : '<p class="pill ok">✔ Semua data kelihatan baik.</p>'}
+    </div>`;
   },
 
   view() {
