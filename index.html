@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbzsuyXrn6IpMIdfY5Sv9EmRyOJrc8TUIWos71vD4ikZoI_pv14pKUnFlmgJz7Kri4i6/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -510,9 +510,9 @@ else root.ReliefEngine=api;
    DATA MODEL
    lesson = { id, classIds:[], subjectId, teacherIds:[], roomId, perWeek (jumlah waktu), len, minBlok, maxBlok }
    (v25: minBlok/maxBlok = blok minima/maksima serentak sehari, 1-4; len = minBlok)
-   (v26: setWaktu[i] = { nama, periods, times:[{s,e}], breaks:[indeks selepas waktu], rehatSlots:[indeks waktu itu sendiri jadi REHAT] };
-    rehatSlots = waktu rehat (cth W5 = 09:30-10:00), tiada pelajaran disusun di situ;
-    breaks = jurang rehat selepas waktu (cth rehat 30 min selepas W4). Dua cara berbeza.)
+   (v26: setWaktu[i] = { nama, periods, times:[{s,e}], breaks:[indeks selepas waktu — LEGASI, KP2027/fail lama sahaja], rehatSlots:[indeks waktu itu sendiri jadi REHAT] };
+    v27: "Rehat selepas" DIBUANG dari UI — pengguna HANYA tick "Waktu rehat". rehatSlots = waktu rehat (cth W5 = 09:30-10:00), tiada kad boleh masuk/merentasi; kad bertindih rehat dipadam semasa Simpan.
+    breaks = jurang rehat selepas waktu (cth rehat 30 min selepas W4) — hanya dari pratetap KP2027 / fail lama, bukan tetapan pengguna.)
    card   = { lessonId, day, period, len, locked }
    off    = { "d-p": true }  (teacher / class / subject)
    ========================================================= */
@@ -612,7 +612,7 @@ async function bukaContoh(kod) {
 }
 function demo() {
   const d = blank();
-  d.settings.school = 'SMK Contoh Digital'; d.settings.breaks = [4];
+  d.settings.school = 'SMK Contoh Digital'; d.settings.rehatSlots = [4];
   [['Bahasa Melayu','BM'],['Bahasa Inggeris','BI'],['Matematik','MT'],['Sains','SN'],['Sejarah','SJ'],['Pendidikan Islam','PI'],['Geografi','GE'],['Pendidikan Jasmani','PJ'],['Reka Bentuk & Teknologi','RBT'],['Pendidikan Seni','PSV']]
     .forEach((s, i) => d.subjects.push({ id: uid(), name: s[0], short: s[1], color: PALETTE[i % PALETTE.length], off: {} }));
   ['1 Amanah','1 Bestari','2 Amanah','2 Bestari'].forEach(n => d.classes.push({ id: uid(), name: n, short: n, off: {} }));
@@ -914,9 +914,9 @@ const VIEWS = {
     </div></div>
     <div class="row" style="margin-top:14px"><button class="btn" onclick="autoTimes()">Kira semula masa automatik</button><button class="btn pri" onclick="saveSettings()">Simpan</button></div></div>
     <div class="card"><h3>🕐 Set Waktu Operasi <span class="muted">(maks 10 set — ikut tahap / sesi)</span></h3>
-    <p class="muted">Setiap kelas guna <b>SATU set waktu</b> (dipilih di paparan Kelas). Kelas berlainan set boleh ada waktu operasi, rehat dan tempoh yang berbeza. <b>Dua cara tetapkan rehat:</b> (1) <b>Waktu rehat</b> — tandakan waktu itu sendiri jadi REHAT (cth Waktu 5 = rehat 09:30–10:00, tiada pelajaran disusun di situ); (2) <b>Rehat selepas</b> — rehat sebagai jurang selepas waktu berkenaan, kemudian taip tempoh rehat (minit) — masa mula waktu seterusnya akan dilaraskan automatik. Guru tidak akan clash kerana semakan clash guna <b>masa sebenar</b> (jam:minit), bukan nombor waktu.</p>
+    <p class="muted">Setiap kelas guna <b>SATU set waktu</b> (dipilih di paparan Kelas). Kelas berlainan set boleh ada waktu operasi, rehat dan tempoh yang berbeza. <b>Rehat ditetapkan dengan tick:</b> tandakan <b>"Waktu rehat"</b> pada waktu yang sepatutnya jadi REHAT (cth Waktu 5 = rehat 09:30–10:00) — lajur itu sendiri jadi REHAT dalam jadual, dan <b>tiada kad boleh masuk waktu rehat</b>. Guru tidak akan clash kerana semakan clash guna <b>masa sebenar</b> (jam:minit), bukan nombor waktu.</p>
     <div class="row" style="margin-bottom:12px"><button class="btn" onclick="applyKpTimes('rendah')">KP2027 Rendah (12 waktu)</button><button class="btn" onclick="applyKpTimes('menengah')">KP2027 Menengah (11 waktu)</button></div>
-    <p class="muted">Pratetap KP2027 (Pendidikan Khas, JPN Johor): hari Isnin–Jumaat, rehat selepas Waktu 4 (Set 1 sahaja). Rendah: W4 09:00–09:15 (Pembentukan Karakter), rehat 09:15–09:45. Menengah: W4 09:00–09:30, rehat 09:30–09:50. Masa Selasa–Jumaat Menengah sebenar 15 minit lebih awal — susunan subjek dan guru tetap betul.</p>
+    <p class="muted">Pratetap KP2027 (Pendidikan Khas, JPN Johor): hari Isnin–Jumaat (Set 1 sahaja). Rendah: W4 09:00–09:15 (Pembentukan Karakter), kemudian jurang masa 09:15–09:45 (rehat) sebelum W5. Menengah: W4 09:00–09:30, jurang 09:30–09:50 sebelum W5. Masa Selasa–Jumaat Menengah sebenar 15 minit lebih awal — susunan subjek dan guru tetap betul. Untuk jadikan satu waktu itu sendiri rehat, tandakan "Waktu rehat" pada waktu berkenaan.</p>
     ${s.setWaktu.map((st, si) => `
     <div class="card" style="margin-top:12px">
       <div class="row" style="align-items:flex-end">
@@ -924,17 +924,13 @@ const VIEWS = {
         <div><button class="btn sm" onclick="tambahWaktuSet(${si})">+ Tambah waktu</button></div>
         ${si > 0 ? `<div><button class="btn sm danger" onclick="padamSetWaktu(${si})">Padam set</button></div>` : ''}
       </div>
-      <table class="list" style="margin-top:10px"><tr><th>Waktu</th><th>Mula</th><th>Tamat</th><th>Waktu rehat</th><th>Rehat selepas</th><th>Tempoh rehat</th><th></th></tr>
+      <table class="list" style="margin-top:10px"><tr><th>Waktu</th><th>Mula</th><th>Tamat</th><th>Waktu rehat</th><th></th></tr>
       ${st.times.map((t, i) => {
-        const adaRehat = st.breaks.includes(i);
         const adaWaktuRehat = (st.rehatSlots || []).includes(i);
-        const gap = (i < st.times.length - 1) ? jurangMinit(t.e, st.times[i + 1].s) : null;
         return `<tr><td><b>${i + 1}</b></td>
           <td><input type="time" class="t_s" data-set="${si}" data-i="${i}" value="${t.s}" onchange="kemasKiniRehat(${si})"></td>
           <td><input type="time" class="t_e" data-set="${si}" data-i="${i}" value="${t.e}" onchange="kemasKiniRehat(${si})"></td>
           <td><input type="checkbox" class="t_r" data-set="${si}" data-i="${i}" ${adaWaktuRehat ? 'checked' : ''} onchange="kemasKiniRehat(${si})" title="Waktu ini sendiri jadi REHAT (tiada pelajaran)"></td>
-          <td>${i < st.periods - 1 ? `<input type="checkbox" class="t_b" data-set="${si}" data-i="${i}" ${adaRehat ? 'checked' : ''} ${adaWaktuRehat ? 'disabled' : ''} onchange="kemasKiniRehat(${si})"> <span class="sw_gap" data-set="${si}" data-i="${i}">${gap != null ? gap + ' min' : ''}</span>` : ''}</td>
-          <td>${i < st.periods - 1 ? `<input type="number" class="t_dur" data-set="${si}" data-i="${i}" min="5" max="120" value="${gap != null && gap > 0 ? gap : 30}" style="width:64px" ${adaRehat && !adaWaktuRehat ? '' : 'disabled'} onchange="setTempohRehat(${si}, ${i}, this.value)"> minit` : ''}</td>
           <td>${st.times.length > 1 ? `<button class="btn sm" onclick="padamWaktuSet(${si}, ${i})" title="Padam waktu ini">×</button>` : ''}</td></tr>`;
       }).join('')}
       </table>
@@ -1234,19 +1230,13 @@ AFTER.relief = () => {
 // v23 — Pembantu Set Waktu Operasi.
 function jurangMinit(a, b) { const x = minitDariMasa(a), y = minitDariMasa(b); return (x == null || y == null) ? null : y - x; }
 function ringkasanRehat(st) {
+  // v27 — Hanya Waktu Rehat (waktu itu sendiri jadi REHAT). "Rehat selepas" dibuang.
   const bahagian = [];
-  // v26 — Waktu rehat (waktu itu sendiri jadi REHAT).
   (st.rehatSlots || []).forEach(i => {
     const t = st.times[i];
     if (t) bahagian.push('Waktu ' + (i + 1) + ' = REHAT (' + t.s + '–' + t.e + ')');
   });
-  const senarai = (st.breaks || []).map(i => {
-    const t = st.times[i], n = st.times[i + 1];
-    const gap = (t && n) ? jurangMinit(t.e, n.s) : null;
-    return 'selepas Waktu ' + (i + 1) + (t && n ? ', ' + t.e + '–' + n.s + ' (' + (gap != null ? gap : '?') + ' min)' : '');
-  });
-  if (senarai.length) bahagian.push('Rehat ' + senarai.join('; '));
-  return bahagian.length ? bahagian.join('; ') + '.' : 'Tiada rehat ditetapkan — tandakan "Waktu rehat" (waktu itu sendiri rehat) atau "Rehat selepas" (jurang selepas waktu) pada waktu berkenaan.';
+  return bahagian.length ? bahagian.join('; ') + '.' : 'Tiada rehat ditetapkan — tandakan "Waktu rehat" pada waktu yang sepatutnya jadi rehat.';
 }
 function kelasGunaSet(nama) { return DB.classes.filter(c => (c.setWaktu || '') === nama || (!c.setWaktu && nama === 'Waktu Utama')).map(c => c.name); }
 function bacaSetWaktu() {
@@ -1261,9 +1251,12 @@ function bacaSetWaktu() {
       const eEl = document.querySelector('.t_e[data-set="' + si + '"][data-i="' + i + '"]');
       return { s: sEl ? sEl.value : '07:30', e: eEl ? eEl.value : '08:00' };
     });
-    const breaks = [...document.querySelectorAll('.t_b[data-set="' + si + '"]:checked')].map(x => +x.dataset.i);
     const rehatSlots = [...document.querySelectorAll('.t_r[data-set="' + si + '"]:checked')].map(x => +x.dataset.i);
-    set[si] = { nama: (inp.value || '').trim() || (si === 0 ? 'Waktu Utama' : 'Set ' + (si + 1)), periods: times.length, times, breaks: breaks.filter(x => !rehatSlots.includes(x)), rehatSlots };
+    // v27 — "Rehat selepas" sudah dibuang dari UI: pengguna hanya tick "Waktu rehat".
+    // breaks lama (cth KP2027 / fail lama) dikekalkan untuk keserasian, tetapi
+    // mana-mana breaks yang bertindih waktu rehat dibuang (waktu rehat mengatasi).
+    const breaksLama = (DB.settings.setWaktu[si] && DB.settings.setWaktu[si].breaks) || [];
+    set[si] = { nama: (inp.value || '').trim() || (si === 0 ? 'Waktu Utama' : 'Set ' + (si + 1)), periods: times.length, times, breaks: breaksLama.filter(x => !rehatSlots.includes(x) && x < times.length - 1), rehatSlots };
   });
   if (!set.length) return DB.settings.setWaktu;
   DB.settings.setWaktu = set.slice(0, 10);
@@ -1271,7 +1264,7 @@ function bacaSetWaktu() {
   return DB.settings.setWaktu;
 }
 function kemasKiniRehat(si) {
-  // Kemas kini paparan jurang + ringkasan + butang tempoh untuk satu set (tanpa render semula).
+  // v27 — Kemas kini ringkasan rehat sahaja (tiada lagi "Rehat selepas" / tempoh).
   const rows = [...document.querySelectorAll('.t_s[data-set="' + si + '"]')];
   const times = rows.map(r => {
     const i = +r.dataset.i;
@@ -1279,31 +1272,9 @@ function kemasKiniRehat(si) {
     const eEl = document.querySelector('.t_e[data-set="' + si + '"][data-i="' + i + '"]');
     return { s: sEl ? sEl.value : '', e: eEl ? eEl.value : '' };
   });
-  const breaks = [...document.querySelectorAll('.t_b[data-set="' + si + '"]:checked')].map(x => +x.dataset.i);
   const rehatSlots = [...document.querySelectorAll('.t_r[data-set="' + si + '"]:checked')].map(x => +x.dataset.i);
-  document.querySelectorAll('.t_b[data-set="' + si + '"]').forEach(cb => {
-    const i = +cb.dataset.i;
-    // v26 — Waktu yang ditanda sebagai waktu rehat tidak boleh ada "Rehat selepas".
-    if (rehatSlots.includes(i)) { cb.checked = false; cb.disabled = true; }
-    else cb.disabled = false;
-    const gapEl = document.querySelector('.sw_gap[data-set="' + si + '"][data-i="' + i + '"]');
-    const durEl = document.querySelector('.t_dur[data-set="' + si + '"][data-i="' + i + '"]');
-    const gap = (i < times.length - 1) ? jurangMinit(times[i].e, times[i + 1].s) : null;
-    if (gapEl) gapEl.textContent = gap != null ? gap + ' min' : '';
-    if (durEl) { durEl.disabled = !cb.checked || rehatSlots.includes(i); if (cb.checked && gap != null && gap > 0) durEl.value = gap; }
-  });
   const ringkas = document.querySelector('.sw_ringkas[data-set="' + si + '"]');
-  if (ringkas) ringkas.textContent = ringkasanRehat({ times, breaks: breaks.filter(x => !rehatSlots.includes(x)), rehatSlots });
-}
-function setTempohRehat(si, i, minit) {
-  // v23 — Tempoh rehat manual: masa mula waktu seterusnya = tamat waktu ini + tempoh.
-  const m = Math.max(5, Math.min(120, parseInt(minit) || 30));
-  const eEl = document.querySelector('.t_e[data-set="' + si + '"][data-i="' + i + '"]');
-  const sEl = document.querySelector('.t_s[data-set="' + si + '"][data-i="' + (i + 1) + '"]');
-  if (!eEl || !sEl) return;
-  const tamat = minitDariMasa(eEl.value); if (tamat == null) return;
-  sEl.value = fmtMinit(tamat + m);
-  kemasKiniRehat(si);
+  if (ringkas) ringkas.textContent = ringkasanRehat({ times, rehatSlots });
 }
 function tambahSetWaktu() {
   bacaSetWaktu();
@@ -1341,6 +1312,23 @@ function padamWaktuSet(si, i) {
   st.periods = st.times.length;
   save(); render();
 }
+// v27 — Buang kad yang bertindih waktu rehat (kad sewaktu rehat adalah SALAH).
+// Dipanggil selepas tetapan disimpan: kad dipadam, pelajaran itu kekal dan
+// boleh disusun semula dengan Jana (penyelesai tidak akan letak di waktu rehat).
+function buangKadBertindihRehat() {
+  let buang = 0;
+  DB.cards = DB.cards.filter(c => {
+    const l = lessonOf(c.lessonId); if (!l) return true;
+    const salah = l.classIds.some(cid => {
+      const rs = (setUntukKelas(cid).rehatSlots || []);
+      for (let k = 0; k < c.len; k++) if (rs.includes(c.period + k)) return true;
+      return false;
+    });
+    if (salah) buang++;
+    return !salah;
+  });
+  return buang;
+}
 function saveSettings() {
   const s = DB.settings;
   s.school = $('#s_school').value.trim(); s.year = $('#s_year').value.trim();
@@ -1357,7 +1345,11 @@ function saveSettings() {
     [...DB.teachers, ...DB.classes, ...DB.subjects].forEach(x => x.off = remap(x.off));
   }
   s.days = days; s.periods = P;
-  normalize(); save(); render(); toast('Maklumat asas disimpan.');
+  normalize();
+  // v27 — Kad yang bertindih waktu rehat dipadam (salah) — Jana semula untuk susun semula.
+  const buang = buangKadBertindihRehat();
+  save(); render();
+  toast(buang ? `Maklumat asas disimpan. ${buang} kad dipadam kerana bertindih waktu rehat — tekan Jana semula untuk susun semula.` : 'Maklumat asas disimpan.');
 }
 // v12 — Pratetap masa KP2027 Pendidikan Khas (slaid simulasi JPN Johor).
 // Rendah Tahap 1 (slaid 6-7): 12 waktu, W4 = PPK 09:00-09:15, rehat 09:15-09:45.
