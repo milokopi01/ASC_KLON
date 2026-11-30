@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyK4U5INaQDqDPSqvzZQGtIl44ifwArG80Dfym2v4sgqlpHqBTpoClrNDnI6CyoLI2z/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -107,6 +107,9 @@ table.tt td.clash{outline:2px solid #ef4444;background:rgba(239,68,68,.18)}
 .unplaced .chip.selected{outline:3px solid var(--green);outline-offset:2px}
 table.tt td.suggested{background:var(--suggestion);box-shadow:inset 0 0 0 2px var(--green)}
 table.tt td.suggested .slot-toggle{color:var(--suggestion-text)}
+table.tt td.force-suggested{background:rgba(245,158,11,.18);box-shadow:inset 0 0 0 2px #f59e0b}
+.filter-flash{outline:3px solid #f59e0b!important;outline-offset:2px;animation:filterPulse 1s ease-in-out 3}
+@keyframes filterPulse{50%{outline-color:#fbbf24;box-shadow:0 0 0 6px rgba(245,158,11,.25)}}
 table.overview{border-collapse:collapse;border-spacing:0;min-width:720px;width:100%;table-layout:fixed;background:var(--overview-bg);color:var(--overview-text)}
 table.overview th,table.overview td{border:1px solid var(--overview-line);border-radius:0;padding:0;text-align:center}
 table.overview th{color:var(--overview-text);font-size:10px;height:23px}
@@ -2675,10 +2678,10 @@ function placeSuggested(move,d,p,paksa) {
   if (move.run) {
     const bid = 'r' + (++runSeq) + '-' + Date.now().toString(36);
     for (let i = 0; i < move.run; i++) DB.cards.push({ lessonId: move.lessonId, len: 1, day: d, period: p + i, locked: false, bundle: bid, ...(paksa ? { paksa: true, paksaSebab: sebabPaksa } : {}) });
-    selectedUnplaced = null; save(); render(); return true;
+    selectedUnplaced = null; letakSatuKad = false; tunjukSlotPaksa = false; save(); render(); return true;
   }
   (move.members || [{lessonId:move.lessonId}]).forEach(m=>DB.cards.push({lessonId:m.lessonId,len:move.len,day:d,period:p,locked:false, ...(paksa ? {paksa:true, paksaSebab:sebabPaksa} : {})}));
-  selectedUnplaced=null;save();render();return true;
+  selectedUnplaced=null; letakSatuKad=false; tunjukSlotPaksa=false; save();render();return true;
 }
 // v35 — Semak sama ada kad pada kedudukan semasa melanggar penapis lembut/gabungan.
 // Digunakan selepas kad dialih (seret) untuk kemas kini tanda paksa. Pulangkan
@@ -2791,6 +2794,12 @@ function kesanKadPaksaLama() {
 // 'rehat' | 'minDay' | 'gabungan'. Logik MARGINAL (v35): kad hanya dikira
 // langgar jika TANPA kad ini guru masih dalam had, tetapi DENGAN kad ini guru
 // melebihi had — elak kad biasa yang tidak bersalah turut ditanda.
+// v40 — Setiap pelanggaran kini bawa `sumber` ('global' = Penapis khas
+// guru, 'guru' = had individu guru itu, 'gabungan') dan `kawalan` (id elemen
+// yang boleh difokus — 'tf_maxDay', 'tf_consecutiveMax', 'tf_classRest',
+// 'tf_minDay', atau 'f_max' untuk had individu guru dalam borang Ubah guru),
+// supaya butang "Ubah filter ini" boleh bawa Naim terus ke kawalan itu.
+// `had`/`beban` disertakan untuk huraian akibat dalam dialog paksa letak.
 function pelanggaranLembut(occ, ctx, lessonId, len, d, p) {
   const l=ctx.lmap[lessonId]; if(!l) return [];
   const out=[];
@@ -2798,19 +2807,36 @@ function pelanggaranLembut(occ, ctx, lessonId, len, d, p) {
   for(const tid of l.teacherIds) {
     if(!ctx.tMap[tid]) continue;
     const f=ctx.filters, t=ctx.tMap[tid];
-    const lim=Math.min(t.maxDay || Infinity, f.maxEnabled ? f.maxDay : Infinity);
+    const hadGuru=+t.maxDay || 0;
+    const hadGlobal=f.maxEnabled ? f.maxDay : Infinity;
+    const lim=Math.min(hadGuru || Infinity, hadGlobal);
     const bebanTanpa=occ.tDay[tid+':'+d] || 0;
-    if(bebanTanpa<=lim && bebanTanpa+len>lim) out.push({jenis:'maxDay', guru:t.name, had:lim, beban:bebanTanpa+len, teks:'guru ' + t.name + ' melebihi maksimum harian (' + (bebanTanpa+len) + ' > ' + lim + ' waktu)'});
+    if(bebanTanpa<=lim && bebanTanpa+len>lim) {
+      const dariGuru=hadGuru > 0 && hadGuru <= hadGlobal;
+      out.push({jenis:'maxDay', guru:t.name, tid, had:lim, beban:bebanTanpa+len, sumber: dariGuru ? 'guru' : 'global', kawalan: dariGuru ? 'f_max' : 'tf_maxDay', teks:'guru ' + t.name + ' melebihi maksimum harian (' + (bebanTanpa+len) + ' > ' + lim + ' waktu)'});
+    }
     const cardsTanpa=teacherDayCards(occ,ctx,tid,d);
     if(!teacherDayIssue(ctx,tid,cardsTanpa)) {
       const cardsDengan=teacherDayCards(occ,ctx,tid,d,c);
       const isu=teacherDayIssue(ctx,tid,cardsDengan);
       if(isu && isu!=='melebihi maksimum harian') {
         const jenis=isu.includes('berturut-turut') ? 'berturut' : 'rehat';
-        out.push({jenis, guru:t.name, teks:'guru ' + t.name + ' ' + isu});
+        const v={jenis, guru:t.name, tid, sumber:'global', kawalan: jenis==='berturut' ? 'tf_consecutiveMax' : 'tf_classRest', teks:'guru ' + t.name + ' ' + isu};
+        if(jenis==='berturut') {
+          const busy=new Set(); cardsDengan.forEach(x=>{ for(let pp=x.period; pp<x.period+x.len; pp++) busy.add(pp); });
+          let run=0, best=0; for(let pp=0; pp<ctx.P; pp++){ if(busy.has(pp)){ run++; best=Math.max(best,run); } else run=0; }
+          v.had=f.consecutiveEnabled ? f.consecutiveMax : ctx.consecMax;
+          v.beban=best;
+        } else {
+          const sd=[...cardsDengan].sort((a,b)=>a.period-b.period);
+          let gap=0;
+          for(let i=1;i<sd.length;i++){ const a=sd[i-1], b=sd[i]; const ca=[...ctx.lmap[a.lessonId].classIds].sort().join('|'), cb=[...ctx.lmap[b.lessonId].classIds].sort().join('|'); if(ca!==cb){ const g=b.period-(a.period+a.len); if(g<f.classRest){ gap=g; break; } } }
+          v.had=f.classRest; v.beban=gap;
+        }
+        out.push(v);
       }
     }
-    if(f.minEnabled && bebanTanpa+len<f.minDay) out.push({jenis:'minDay', guru:t.name, minima:f.minDay, beban:bebanTanpa+len, teks:'guru ' + t.name + ' di bawah minima ' + f.minDay + ' waktu sehari (' + (bebanTanpa+len) + ' waktu sahaja)'});
+    if(f.minEnabled && bebanTanpa+len<f.minDay) out.push({jenis:'minDay', guru:t.name, tid, minima:f.minDay, beban:bebanTanpa+len, sumber:'global', kawalan:'tf_minDay', teks:'guru ' + t.name + ' di bawah minima ' + f.minDay + ' waktu sehari (' + (bebanTanpa+len) + ' waktu sahaja)'});
   }
   if(l.group) {
     const aligned=DB.lessons.filter(o=>o.id!==l.id && o.group && l.classIds.some(id=>o.classIds.includes(id)&&!groupsClash(l.group,o.group,ctx.cMap[id])));
@@ -2819,34 +2845,187 @@ function pelanggaranLembut(occ, ctx, lessonId, len, d, p) {
       const selari=kadPasangan.some(x=>x.day===d&&x.period===p);
       if(kadPasangan.length && !selari) {
         const kp=kadPasangan[0];
-        out.push({jenis:'gabungan', pasangan:subj(o.subjectId).short + ' (' + lClassesShort(o) + ')', hariPasangan:DB.settings.days[kp.day], waktuPasangan:kp.period+1, teks:'gabungan ' + subj(o.subjectId).short + ' (' + lClassesShort(o) + ') sudah diletak di ' + DB.settings.days[kp.day] + ' waktu ' + (kp.period+1)});
+        out.push({jenis:'gabungan', pasangan:subj(o.subjectId).short + ' (' + lClassesShort(o) + ')', hariPasangan:DB.settings.days[kp.day], waktuPasangan:kp.period+1, pasanganLessonId:o.id, pasanganDay:kp.day, pasanganPeriod:kp.period, sumber:'gabungan', kawalan:null, teks:'gabungan ' + subj(o.subjectId).short + ' (' + lClassesShort(o) + ') sudah diletak di ' + DB.settings.days[kp.day] + ' waktu ' + (kp.period+1)});
       }
     }
   }
   return out;
 }
 // v34/v36 — Sebab slot ditolak penapis lembut/gabungan (untuk dialog Paksa letak).
-// Pulangkan teks sebab; '' jika slot sebenarnya OK atau ada clash keras.
-function sebabTolakPaksa(move, d, p) {
+// v40: versi objek (sebabTolakPaksaObj) supaya dialog boleh tunjuk huraian
+// akibat + butang "Ubah filter ini"; sebabTolakPaksa kekal sebagai teks
+// (untuk paksaSebab pada kad).
+function sebabTolakPaksaObj(move, d, p) {
   const ctx=buildCtx(0), occ=emptyOcc();
   DB.cards.forEach(c=>occAdd(occ,ctx,c,1));
   // v39 — Larian: semak setiap single dalam larian secara berturutan
   // (occ dikemas kini selepas setiap single supaya semakan guru tepat).
   if (move.run) {
-    const sebabRun = [];
+    const out = [];
     for (let i = 0; i < move.run; i++) {
-      sebabRun.push(...pelanggaranLembut(occ, ctx, move.lessonId, 1, d, p + i).map(v => v.teks));
+      out.push(...pelanggaranLembut(occ, ctx, move.lessonId, 1, d, p + i));
       occAdd(occ, ctx, { lessonId: move.lessonId, len: 1, day: d, period: p + i }, 1);
     }
-    return sebabRun.join('; ') || 'penapis guru/gabungan';
+    return out;
   }
   const members=move.members || [{lessonId:move.lessonId,len:move.len}];
-  const sebab=[];
+  const out=[];
   for(const m of members) {
-    sebab.push(...pelanggaranLembut(occ,ctx,m.lessonId,move.len,d,p).map(v=>v.teks));
+    out.push(...pelanggaranLembut(occ,ctx,m.lessonId,move.len,d,p));
   }
-  return sebab.join('; ') || 'penapis guru/gabungan';
+  return out;
 }
+function sebabTolakPaksa(move, d, p) {
+  const v=sebabTolakPaksaObj(move,d,p);
+  return v.map(x=>x.teks).join('; ') || 'penapis guru/gabungan';
+}
+// v40 — Huraian akibat dalam bahasa biasa: apa akan berlaku kepada guru
+// atau mata pelajaran kalau Naim langgar (ignore) filter ini.
+function huraianAkibat(v, hari) {
+  const h = hari ? ' pada ' + hari : '';
+  if (v.jenis === 'maxDay') return 'Guru ' + v.guru + ' akan mengajar ' + v.beban + ' waktu' + h + ' — had yang Naim tetapkan ' + v.had + ' waktu. Guru mungkin terlalu padat hari itu.';
+  if (v.jenis === 'berturut') return 'Guru ' + v.guru + ' akan mengajar ' + v.beban + ' waktu berturut-turut tanpa rehat (had ' + v.had + ' waktu).';
+  if (v.jenis === 'rehat') return 'Guru ' + v.guru + ' bertukar kelas dengan rehat ' + v.beban + ' waktu sahaja (perlu ' + v.had + ' waktu).';
+  if (v.jenis === 'minDay') return 'Guru ' + v.guru + ' hanya mengajar ' + v.beban + ' waktu' + h + ' (minima ' + v.minima + ' waktu) — hari beliau hampir kosong.';
+  if (v.jenis === 'gabungan') return 'Pasangan gabungan ' + v.pasangan + ' berada di ' + v.hariPasangan + ' waktu ' + v.waktuPasangan + ' — kedua-dua kelas tidak lagi selari.';
+  return '';
+}
+// v40 — Kenapa conflicts() pulangkan null untuk slot ini: rehat, jurang,
+// slot disekat, atau di luar waktu operasi.
+function klasifikasiNull(ctx, l, len, d, p) {
+  const stKelas = ctx.setByClass[l.classIds[0]];
+  const Pkelas = stKelas ? stKelas.periods : ctx.P;
+  if (p < 0 || p + len > Pkelas || d < 0 || d >= ctx.D) return 'Di luar waktu operasi kelas ' + lClassesShort(l) + ' — slot ini tidak wujud dalam Set Waktu kelas.';
+  for (const cid of l.classIds) {
+    const rs = (ctx.setByClass[cid] || {}).rehatSlots || [];
+    for (let k = 0; k < len; k++) if (rs.includes(p + k)) return 'Waktu rehat — waktu ' + (p + k + 1) + ' ialah waktu rehat ' + (klass(cid) ? klass(cid).name : 'kelas') + '.';
+  }
+  for (const cid of l.classIds) {
+    const br = (ctx.setByClass[cid] || {}).breaks || [];
+    for (let k = 0; k < len - 1; k++) if (br.includes(p + k)) return 'Jurang rehat — kad merentasi rehat antara waktu ' + (p + k + 1) + ' dan ' + (p + k + 2) + '.';
+  }
+  for (let k = 0; k < len; k++) {
+    const kk = d + '-' + (p + k);
+    for (const tid of l.teacherIds) if (ctx.tMap[tid]?.off[kk]) return 'Slot disekat — guru ' + ctx.tMap[tid].name + ' tidak hadir pada ' + (DB.settings.days[d] || '') + ' waktu ' + (p + k + 1) + '.';
+    for (const cid of l.classIds) if (ctx.cMap[cid]?.off[kk]) return 'Slot disekat — kelas ' + (klass(cid) ? klass(cid).name : '') + ' tidak boleh pada ' + (DB.settings.days[d] || '') + ' waktu ' + (p + k + 1) + '.';
+    if (ctx.sMap[l.subjectId]?.off[kk]) return 'Slot disekat — subjek ' + subj(l.subjectId).name + ' tidak boleh pada ' + (DB.settings.days[d] || '') + ' waktu ' + (p + k + 1) + '.';
+  }
+  return 'Slot tidak boleh digunakan pada waktu ini.';
+}
+// v40 — Huraian clash keras: guru / bilik / kelas mana yang sudah ada di slot itu.
+function huraianClash(ctx, l, c) {
+  const o = ctx.lmap[c.lessonId]; if (!o) return 'Bertindih dengan kad lain.';
+  const s = subj(o.subjectId);
+  const slot = DB.settings.days[c.day] + ' waktu ' + (c.period + 1) + (c.len > 1 ? '–' + (c.period + c.len) : '');
+  const guruSama = l.teacherIds.filter(t => o.teacherIds.includes(t));
+  if (guruSama.length) return 'Guru ' + guruSama.map(t => ctx.tMap[t] ? ctx.tMap[t].name : t).join(', ') + ' sudah mengajar ' + s.name + ' (' + lClassesShort(o) + ') pada ' + slot + '.';
+  if (l.roomId && o.roomId === l.roomId) return 'Bilik ' + (room(l.roomId) ? room(l.roomId).name : '') + ' sudah digunakan oleh ' + s.name + ' (' + lClassesShort(o) + ') pada ' + slot + '.';
+  return 'Kelas ' + lClassesShort(l) + ' sudah ada ' + s.name + ' (' + lTeachersShort(o) + ') pada ' + slot + '.';
+}
+// v40 — Sebab penolakan TERPERINCI untuk satu slot: {keras:[teks], lembut:[objek]}.
+// keras = punca sebenar (clash guru/bilik/kelas, rehat, jurang, slot disekat)
+// — tidak boleh diabaikan. lembut = pelanggaran penapis (boleh diubah / ignore).
+function sebabTolakSlot(move, d, p) {
+  const ctx = buildCtx(0), occ = emptyOcc();
+  DB.cards.forEach(c => occAdd(occ, ctx, c, 1));
+  const keras = [], lembut = [];
+  const units = move.run
+    ? Array.from({ length: move.run }, (_, i) => ({ lessonId: move.lessonId, len: 1, day: d, period: p + i }))
+    : (move.members || [{ lessonId: move.lessonId, len: move.len }]).map(m => ({ lessonId: m.lessonId, len: move.len, day: d, period: p }));
+  for (const u of units) {
+    const l = ctx.lmap[u.lessonId];
+    if (!l) { keras.push('Pelajaran ini tidak lagi tersedia.'); continue; }
+    const cf = conflicts(occ, ctx, u.lessonId, u.len, u.day, u.period);
+    if (cf === null) keras.push(klasifikasiNull(ctx, l, u.len, u.day, u.period));
+    else cf.forEach(c => keras.push(huraianClash(ctx, l, c)));
+  }
+  // v40 — Larian: jurang rehat ANTARA dua single larian (len=1 tidak
+  // merentasi jurang — mesti disemak selanjar jam dinding secara berasingan).
+  if (move.run) {
+    const l = ctx.lmap[move.lessonId];
+    const cid = l ? l.classIds[0] : null;
+    const st = cid ? ctx.setByClass[cid] : null;
+    const times = (st && st.times) || [];
+    for (let i = 0; i < move.run - 1; i++) {
+      const a = times[p + i], b = times[p + i + 1];
+      if (!a || !b || a.e !== b.s) keras.push('Jurang rehat — larian tidak boleh merentasi rehat antara waktu ' + (p + i + 1) + ' dan ' + (p + i + 2) + '.');
+    }
+  }
+  const occ2 = emptyOcc();
+  DB.cards.forEach(c => occAdd(occ2, ctx, c, 1));
+  for (const u of units) {
+    lembut.push(...pelanggaranLembut(occ2, ctx, u.lessonId, u.len, u.day, u.period));
+    occAdd(occ2, ctx, u, 1);
+  }
+  return { keras: [...new Set(keras)], lembut };
+}
+// v40 — Modal kekal "Kenapa slot ini tidak boleh?" — gantikan toast generik.
+// Senaraikan sebab keras (tidak boleh diabaikan) dan sebab lembut (dengan
+// huraian akibat + butang "Ubah filter ini" yang bawa terus ke kawalan itu).
+function tunjukSebabTolak(move, d, p) {
+  const r = sebabTolakSlot(move, d, p);
+  const l = lessonOf(move.lessonId);
+  const hari = DB.settings.days[d] || ('Hari ' + (d + 1));
+  const adaUbah = v => v.kawalan || v.jenis === 'gabungan' || v.sumber === 'guru';
+  const kerasHtml = r.keras.length
+    ? `<p><b>🔒 Tidak boleh diabaikan:</b></p><ul style="margin:4px 0 10px 18px">${r.keras.map(t => '<li>' + esc(t) + '</li>').join('')}</ul>`
+    : '<p class="muted">Tiada clash keras pada slot ini.</p>';
+  const lembutHtml = r.lembut.length
+    ? `<p><b>⚠ Penapis yang menghalang:</b></p><ul style="margin:4px 0 10px 18px">${r.lembut.map((v, i) => '<li><b>' + esc(v.teks) + '</b><br><span class="muted">' + esc(huraianAkibat(v, hari)) + '</span>' + (adaUbah(v) ? ` <button class="btn sm" data-ubah="${i}">Ubah filter ini</button>` : '') + '</li>').join('')}</ul>`
+    : '<p class="muted">Tiada penapis lembut menghalang slot ini.</p>';
+  const kosong = !r.keras.length && !r.lembut.length;
+  openModal(`<h3>Kenapa slot ini tidak boleh?</h3><p class="muted">${l ? esc(subj(l.subjectId).name) + ' (' + esc(lClasses(l)) + ') · ' + esc(lTeachers(l)) + ' · ' + (move.run || move.len) + ' waktu' : ''}<br>${esc(hari)}, waktu ${p + 1}${move.run ? '–' + (p + move.run) : ''}</p>${kosong ? '<p>Slot ini sebenarnya boleh diletak — cuba klik sekali lagi.</p>' : kerasHtml + lembutHtml}<div class="actions"><button class="btn" onclick="closeModal()">Tutup</button></div>`);
+  document.querySelectorAll('#mbox [data-ubah]').forEach(b => { b.onclick = () => pergiKeFilter(r.lembut[+b.dataset.ubah]); });
+}
+// v40 — Bawa Naim terus ke kawalan filter yang menghalang, dan serlahkan +
+// fokus kawalan itu. gabungan → kad pasangan dalam grid; maxDay individu
+// guru (sumber 'guru') → borang Ubah guru itu (input #f_max).
+function pergiKeFilter(v) {
+  if (!v) return;
+  closeModal();
+  if (v.jenis === 'gabungan' && v.pasanganLessonId) { pergiKeKadPasangan(v.pasanganLessonId, v.pasanganDay, v.pasanganPeriod); return; }
+  if (v.sumber === 'guru' && v.tid) {
+    go('teachers');
+    setTimeout(() => {
+      editTeacher(v.tid);
+      setTimeout(() => { const el = document.getElementById('f_max'); if (el) { el.classList.add('filter-flash'); el.focus(); el.select(); } }, 40);
+    }, 40);
+    return;
+  }
+  go('generate');
+  setTimeout(() => {
+    const sec = document.getElementById('filter-title');
+    if (sec && typeof sec.scrollIntoView === 'function') sec.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    document.querySelectorAll('.filter-flash').forEach(x => x.classList.remove('filter-flash'));
+    let el = v.kawalan ? document.getElementById(v.kawalan) : null;
+    if (el && el.disabled) {
+      const tog = { tf_maxDay: 'tf_maxEnabled', tf_minDay: 'tf_minEnabled', tf_consecutiveMax: 'tf_consecutiveEnabled', tf_consecutiveRest: 'tf_consecutiveEnabled', tf_classRest: 'tf_restEnabled' }[v.kawalan];
+      el = tog ? document.getElementById(tog) : el;
+    }
+    if (el) { const rule = el.closest('.filter-rule'); if (rule) rule.classList.add('filter-flash'); el.classList.add('filter-flash'); el.focus(); }
+  }, 40);
+}
+// v40 — Bawa Naim ke kad pasangan gabungan dalam grid Jadual Waktu.
+function pergiKeKadPasangan(lessonId, d, p) {
+  const l = lessonOf(lessonId); if (!l) return;
+  viewState.type = 'class'; viewState.id = l.classIds[0]; viewState.overview = false;
+  go('view');
+  setTimeout(() => {
+    const idx = DB.cards.findIndex(c => c.lessonId === lessonId && c.day === d && c.period === p);
+    const el = document.querySelector('.cc[data-idx="' + idx + '"]');
+    if (el) { el.classList.add('filter-flash'); if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'center' }); setTimeout(() => el.classList.remove('filter-flash'), 3500); }
+  }, 40);
+}
+// v40 — Mod "Letak 1 kad sahaja": bila aktif, pil larian jadi pergerakan
+// single len=1 biasa — letak 1 kad tanpa tag larian, baki kekal Belum disusun.
+let letakSatuKad = false, tunjukSlotPaksa = false;
+function moveAktif(move) {
+  const m = move || selectedUnplaced;
+  if (!m || !m.run || !letakSatuKad) return m;
+  return { card: null, lessonId: m.lessonId, len: 1, members: [{ lessonId: m.lessonId, len: 1 }] };
+}
+function togolSatuKad() { letakSatuKad = !letakSatuKad; highlightSuggestions(); }
+function togolSlotPaksa() { tunjukSlotPaksa = !tunjukSlotPaksa; highlightSuggestions(); }
 // v36 — Senarai pelanggaran penapis lembut untuk kad yang SUDAH diletak.
 // Pulangkan array pelanggaran (kosong = patuh). Digunakan oleh menu kad dan
 // modal cadangan supaya Naim tahu filter apa yang dilanggar.
@@ -2880,10 +3059,17 @@ function cubaLetakPaksa(move, d, p) {
   if(placeSuggested(move,d,p)) { toast('Kad diletakkan bersama & dikunci 🔒'); return true; }
   const bolehPaksa=suggestedSlots(move,true).some(s=>s.day===d&&s.period===p);
   if(!bolehPaksa) return false;
-  const sebab=sebabTolakPaksa(move,d,p);
+  // v40 — Dialog paksa letak kini senaraikan SETIAP filter yang dilanggar
+  // BERSAMA huraian akibatnya, supaya Naim boleh nilai sebelum ignore.
+  const langgar=sebabTolakPaksaObj(move,d,p);
   const l=lessonOf(move.lessonId);
   const hari=DB.settings.days[d] || ('Hari ' + (d+1));
-  openModal(`<h3>Paksa letak kad?</h3><p>Slot <b>${esc(hari)} waktu ${p+1}</b> tidak mematuhi <b>${esc(sebab)}</b>, tetapi <b>tiada clash</b> guru/bilik/kelas dan bukan waktu rehat.</p><p class="muted">${l ? esc(subj(l.subjectId).name) + ' (' + esc(lClasses(l)) + ') · ' + esc(lTeachers(l)) + ' · ' + (move.run || move.len) + ' waktu' : ''}</p><div class="actions"><button class="btn" onclick="closeModal()">Batal</button><button class="btn pri" id="paksaLetakBtn">Paksa letak</button></div>`);
+  const adaUbah = v => v.kawalan || v.jenis === 'gabungan' || v.sumber === 'guru';
+  const senarai = langgar.length
+    ? `<ul style="margin:6px 0 10px 18px">${langgar.map((v,i)=>'<li><b>' + esc(v.teks) + '</b><br><span class="muted">' + esc(huraianAkibat(v, hari)) + '</span>' + (adaUbah(v) ? ` <button class="btn sm" data-ubah="${i}">Ubah filter ini</button>` : '') + '</li>').join('')}</ul>`
+    : '<p class="muted">Penapis guru/gabungan.</p>';
+  openModal(`<h3>Paksa letak kad?</h3><p>Slot <b>${esc(hari)} waktu ${p+1}</b> tidak mematuhi penapis berikut, tetapi <b>tiada clash</b> guru/bilik/kelas dan bukan waktu rehat.</p>${senarai}<p class="muted">${l ? esc(subj(l.subjectId).name) + ' (' + esc(lClasses(l)) + ') · ' + esc(lTeachers(l)) + ' · ' + (move.run || move.len) + ' waktu' : ''}</p><div class="actions"><button class="btn" onclick="closeModal()">Batal</button><button class="btn pri" id="paksaLetakBtn">Ignore &amp; letak juga</button></div>`);
+  document.querySelectorAll('#mbox [data-ubah]').forEach(b => { b.onclick = () => pergiKeFilter(langgar[+b.dataset.ubah]); });
   $('#paksaLetakBtn').onclick=()=>{
     if(placeSuggested(move,d,p,true)) { closeModal(); toast('Kad diletakkan (penapis diabaikan) & dikunci 🔒'); }
     else { closeModal(); toast('Slot tidak lagi boleh digunakan. Jadual tidak diubah.'); }
@@ -2901,30 +3087,44 @@ function targetMatches(td,move) {
   const l=lessonOf(move.lessonId);return !!l && (!td.dataset.entity || lessonMatch(l,td.dataset.type,td.dataset.entity));
 }
 function highlightSuggestions() {
-  document.querySelectorAll('td.suggested,td.best-slot').forEach(td=>td.classList.remove('suggested','best-slot'));
+  document.querySelectorAll('td.suggested,td.best-slot,td.force-suggested').forEach(td=>td.classList.remove('suggested','best-slot','force-suggested'));
   document.querySelectorAll('tr.row-target,table.tt.has-target').forEach(x=>x.classList.remove('row-target','has-target'));
   document.querySelectorAll('.chip[data-new]').forEach(el=>{
     const on=!!selectedUnplaced&&el.dataset.new===selectedUnplaced.lessonId&&+el.dataset.len===selectedUnplaced.len;
     el.classList.toggle('selected',on);el.setAttribute('aria-pressed',String(on));
   });
   const status=$('#suggestionStatus');if(!selectedUnplaced){if(status)status.textContent='';return;}
-  const slots=suggestedSlots(selectedUnplaced), starts=new Set(slots.map(s=>s.day+'-'+s.period));
+  // v40 — Pergerakan aktif: mod "Letak 1 kad sahaja" tukar pil larian jadi
+  // single len=1 biasa; mod "Tunjuk slot yang boleh dipaksa" serlahkan slot
+  // yang lulus semakan keras sahaja bila 0 slot patuh.
+  const move=moveAktif();
+  const slots=suggestedSlots(move), starts=new Set(slots.map(s=>s.day+'-'+s.period));
+  const span=(move.run||move.len);
+  const forceSlots=(!slots.length && tunjukSlotPaksa) ? suggestedSlots(move,true) : [];
+  const forceSet=new Set(forceSlots.map(s=>s.day+'-'+s.period));
   document.querySelectorAll('table.tt td[data-d]').forEach(td=>{
-    if(td.querySelector('.cc') || td.classList.contains('off') || !targetMatches(td,selectedUnplaced))return;
+    if(td.querySelector('.cc') || td.classList.contains('off') || !targetMatches(td,move))return;
     const d=+td.dataset.d,p=+td.dataset.p;
-    if(slots.some(s=>s.day===d&&p>=s.period&&p<s.period+(selectedUnplaced.run||selectedUnplaced.len)))td.classList.add('suggested');
-    td.dataset.suggestStart=String(starts.has(d+'-'+p));
+    if(slots.some(s=>s.day===d&&p>=s.period&&p<s.period+span))td.classList.add('suggested');
+    if(forceSlots.some(s=>s.day===d&&p>=s.period&&p<s.period+span))td.classList.add('force-suggested');
+    td.dataset.suggestStart=String(starts.has(d+'-'+p) || forceSet.has(d+'-'+p));
   });
   // Highlight the row(s) where this card belongs
-  document.querySelectorAll('table.tt tbody tr').forEach(tr=>{const td=tr.querySelector('td[data-entity]');if(td&&targetMatches(td,selectedUnplaced)){tr.classList.add('row-target');tr.closest('table').classList.add('has-target');}});
+  document.querySelectorAll('table.tt tbody tr').forEach(tr=>{const td=tr.querySelector('td[data-entity]');if(td&&targetMatches(td,move)){tr.classList.add('row-target');tr.closest('table').classList.add('has-target');}});
   // Pick the best slot: day with fewest lessons for these classes, no same subject that day, earlier period
-  const best=bestSlot(selectedUnplaced,slots);let bestTd=null;
+  const best=bestSlot(move,slots);let bestTd=null;
   if(best) document.querySelectorAll('table.tt td[data-d]').forEach(td=>{
-    if(td.querySelector('.cc')||!targetMatches(td,selectedUnplaced))return;const d=+td.dataset.d,p=+td.dataset.p;
-    if(d===best.day&&p>=best.period&&p<best.period+(selectedUnplaced.run||selectedUnplaced.len)){td.classList.add('best-slot');bestTd=bestTd||td;}
+    if(td.querySelector('.cc')||!targetMatches(td,move))return;const d=+td.dataset.d,p=+td.dataset.p;
+    if(d===best.day&&p>=best.period&&p<best.period+span){td.classList.add('best-slot');bestTd=bestTd||td;}
   });
-  if(bestTd)bestTd.scrollIntoView({behavior:'smooth',block:'nearest',inline:'center'});
-  if(status)status.textContent=slots.length ? slots.length+' cadangan penempatan'+(best?' · ⭐ Paling sesuai: '+DB.settings.days[best.day]+' waktu '+(best.period+1):'') : 'Tiada slot sesuai yang mematuhi penapis dan gabungan.';
+  if(bestTd && typeof bestTd.scrollIntoView === 'function')bestTd.scrollIntoView({behavior:'smooth',block:'nearest',inline:'center'});
+  if(status) {
+    let html = slots.length ? slots.length+' cadangan penempatan'+(best?' · ⭐ Paling sesuai: '+DB.settings.days[best.day]+' waktu '+(best.period+1):'')
+      : 'Tiada slot sesuai yang mematuhi penapis dan gabungan.' + (tunjukSlotPaksa ? (forceSlots.length ? ' Menunjukkan ' + forceSlots.length + ' slot yang boleh dipaksa (garis ambar) — klik satu untuk lihat huraian & ignore.' : ' Tiada slot yang boleh dipaksa pun — semua slot ada clash keras.') : '');
+    if(selectedUnplaced.run) html += ` <button class="btn sm" onclick="togolSatuKad()">${letakSatuKad ? '✓ Letak 1 kad sahaja' : 'Letak 1 kad sahaja'}</button>`;
+    if(!slots.length) html += ` <button class="btn sm" onclick="togolSlotPaksa()">${tunjukSlotPaksa ? '✓ Tunjuk slot yang boleh dipaksa' : 'Tunjuk slot yang boleh dipaksa'}</button>`;
+    status.innerHTML = html;
+  }
 }
 function toggleSlotBlock(type, id, d, p) {
   const kind = type === 'class' ? 'classes' : type === 'teacher' ? 'teachers' : '';
@@ -3033,20 +3233,24 @@ function bindGrid() {
   document.querySelectorAll('[data-slot-toggle]').forEach(el => el.addEventListener('click', () => {
     const td = el.closest('td');
     if (!td) return;
-    if(selectedUnplaced){if(!targetMatches(td,selectedUnplaced)){toast('Kad bukan untuk baris ini.');return;} if(!cubaLetakPaksa(selectedUnplaced,+td.dataset.d,+td.dataset.p)) toast('Slot ini tidak sesuai.');return;}
+    if(selectedUnplaced){if(!targetMatches(td,selectedUnplaced)){toast('Kad bukan untuk baris ini.');return;} if(!cubaLetakPaksa(moveAktif(),+td.dataset.d,+td.dataset.p)) tunjukSebabTolak(moveAktif(),+td.dataset.d,+td.dataset.p);return;}
     toggleSlotBlock(td.dataset.type || viewState.type, td.dataset.entity || viewState.id, +td.dataset.d, +td.dataset.p);
   }));
   document.querySelectorAll('.cc[data-idx], .chip[data-new]').forEach(el => {
     el.addEventListener('dragstart', e => {
       if (el.dataset.idx !== undefined) { const c = DB.cards[+el.dataset.idx]; drag = { card: c, lessonId: c.lessonId, len: c.len }; }
-      else drag = unplacedMove(el.dataset.new,+el.dataset.len);
+      else drag = moveAktif(unplacedMove(el.dataset.new,+el.dataset.len));
       if(!drag){e.preventDefault();return;}
       e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', 'x');
     });
     el.addEventListener('dragend', () => { drag = null; document.querySelectorAll('.drop-ok,.drop-bad').forEach(x => x.classList.remove('drop-ok', 'drop-bad')); });
   });
   document.querySelectorAll('.chip[data-new]').forEach(el=>el.addEventListener('click',()=>{
-    selectedUnplaced=selectedUnplaced?.lessonId===el.dataset.new&&selectedUnplaced.len===+el.dataset.len ? null : unplacedMove(el.dataset.new,+el.dataset.len);highlightSuggestions();
+    const sama=selectedUnplaced?.lessonId===el.dataset.new&&selectedUnplaced.len===+el.dataset.len;
+    selectedUnplaced=sama ? null : unplacedMove(el.dataset.new,+el.dataset.len);
+    // v40 — Pil lain dipilih: togol "Letak 1 kad sahaja" / "Tunjuk slot paksa" kembali ke lalai.
+    if(!sama){letakSatuKad=false;tunjukSlotPaksa=false;}
+    highlightSuggestions();
   }));
   highlightSuggestions();
   document.querySelectorAll('.cc[data-idx]').forEach(el => el.addEventListener('click', () => cardMenu(DB.cards[+el.dataset.idx])));
@@ -3057,7 +3261,7 @@ function bindGrid() {
       e.preventDefault(); if (!drag) return;
       const move = { ...drag }, d = +td.dataset.d, p = +td.dataset.p;
       if(!targetMatches(td,move)){drag=null;toast('Kad bukan untuk baris ini.');return;}
-      if(move.members){drag=null;if(!cubaLetakPaksa(move,d,p)){toast('Slot tidak mematuhi penapis atau gabungan.');render();}return;}
+      if(move.members){drag=null;if(!cubaLetakPaksa(move,d,p)){tunjukSebabTolak(move,d,p);}return;}
       const r = canDrop(move.lessonId, move.len, d, p, move.card);
       drag = null;
       document.querySelectorAll('.drop-ok,.drop-bad').forEach(x => x.classList.remove('drop-ok', 'drop-bad'));
