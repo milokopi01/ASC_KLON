@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbw40Ic46WAmt0KuZRWHuPByZF-rhgc5o7Uu3ajEfdEVr35jJixpVKqQCWC72NgLGqRe/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -555,7 +555,7 @@ function blank() {
     // v17 — URL Apps Script TETAP (DEFAULT_API) untuk semua pengguna; tiada lagi
     // sheetUrl / sheetUrlsByState dalam settings — semua sekolah baca dari SATU
     // Google Sheet yang sama. Nilai lama dalam simpanan peranti diabaikan.
-    settings: { school: '', year: String(new Date().getFullYear()), days: ['Isnin','Selasa','Rabu','Khamis','Jumaat'], periods: 10, times: defaultTimes(10), breaks: [], rehatSlots: [], setWaktu: [], autoSync: true, extraTabs: '', blockOverrides: [], teacherFilters: defaultTeacherFilters(), kodSekolah: '', namaSekolah: '', jenisSekolah: '', sessions: [], mingguSekolah: 'auto', kepalaSurat: { tajuk: 'JADUAL RELIEF GURU', sekolah: '', alamat: '', kod: '', tel: '', faks: '', email: '', logo: '' } },
+    settings: { school: '', year: String(new Date().getFullYear()), days: ['Isnin','Selasa','Rabu','Khamis','Jumaat'], periods: 10, times: defaultTimes(10), breaks: [], rehatSlots: [], setWaktu: [], autoSync: true, extraTabs: '', blockOverrides: [], teacherFilters: defaultTeacherFilters(), kodSekolah: '', namaSekolah: '', jenisSekolah: '', sessions: [], mingguSekolah: 'auto', kepalaSurat: { tajuk: 'JADUAL RELIEF GURU', sekolah: '', alamat: '', kod: '', tel: '', faks: '', email: '', logo: '' }, cetakan: { namaSekolah: '', alamat: '09810 Serdang, Kedah Darul Aman', program: 'Program Transformasi Sekolah 2025 (TS25)', tahun: '', logoSekolah: '', logoKedua: '', templatGuru: 1, templatKelas: 1 } },
     subjects: [], classes: [], rooms: [], teachers: [], lessons: [], cards: [],
     // v13 — Relief: freeze = [{guru, sebab}]; status = {tarikh: {singkatan: {reason, blocked:[], ajarSendiri:[]}}};
     // rekod = [{tarikh, hari, waktu, kelas, subjek, guruAsal, pengganti}]; draft = {tarikh, rows} kerja hari ini.
@@ -668,6 +668,10 @@ function normalize() {
   for (const k of Object.keys(b.settings)) if (DB.settings[k] === undefined) DB.settings[k] = b.settings[k];
   const S = DB.settings;
   S.teacherFilters = { ...defaultTeacherFilters(), ...(S.teacherFilters || {}) };
+  // v43 — Tetapan Cetakan: nilai lama dikekalkan, lalai diisi jika tiada.
+  S.cetakan = { namaSekolah: '', alamat: '09810 Serdang, Kedah Darul Aman', program: 'Program Transformasi Sekolah 2025 (TS25)', tahun: '', logoSekolah: '', logoKedua: '', templatGuru: 1, templatKelas: 1, ...(S.cetakan || {}) };
+  S.cetakan.templatGuru = [1, 2, 3].includes(+S.cetakan.templatGuru) ? +S.cetakan.templatGuru : 1;
+  S.cetakan.templatKelas = [1, 2, 3].includes(+S.cetakan.templatKelas) ? +S.cetakan.templatKelas : 1;
   S.periods = Math.max(1, Math.min(20, +S.periods || 1));
   if (!Array.isArray(S.times)) S.times = [];
   while (S.times.length < S.periods) { const l = S.times[S.times.length - 1]; S.times.push(defaultTimes(2, l ? l.e : '07:30')[0]); }
@@ -700,7 +704,7 @@ function normalize() {
   });
   S.setWaktu[0] = { nama: S.setWaktu[0].nama || 'Waktu Utama', periods: S.periods, times: S.times, breaks: S.breaks, rehatSlots: S.rehatSlots };
   DB.teachers.forEach(t => { t.off = t.off || {}; t.maxDay = +t.maxDay || 0; t.short = t.short || t.name; t.color = t.color || PALETTE[0]; t.tel = t.tel || ''; });
-  DB.classes.forEach(c => { c.off = c.off || {}; c.short = c.short || c.name; });
+  DB.classes.forEach(c => { c.off = c.off || {}; c.short = c.short || c.name; c.guruKelas = c.guruKelas || ''; });
   DB.subjects.forEach(s => { s.off = s.off || {}; s.color = s.color || PALETTE[0]; });
   DB.rooms.forEach(r => { r.short = r.short || r.name; });
   DB.lessons.forEach(l => {
@@ -952,7 +956,25 @@ const VIEWS = {
   },
 
   settings() {
-    const s = DB.settings;
+    const s = DB.settings, c = s.cetakan || {};
+    // v43 — Kad Tetapan Cetakan (header, logo, design).
+    const kadCetakan = `<div class="card"><h3>🖨️ Tetapan Cetakan</h3>
+    <p class="muted">Header, logo dan design templat cetakan profesional (Jadual Guru &amp; Jadual Kelas). Logo disimpan dalam app (disaiz semula maks 256px) dan disegerak ke Google Sheet bersama jadual.</p>
+    <div class="grid2">
+      <div><label>Nama sekolah (header)</label><input id="c_nama" value="${esc(c.namaSekolah || '')}" placeholder="${esc(s.namaSekolah || s.school || 'SK SELAMA (K)')}"></div>
+      <div><label>Tahun</label><input id="c_tahun" value="${esc(c.tahun || '')}" placeholder="${esc(s.year || '')}"></div>
+      <div><label>Alamat sekolah</label><input id="c_alamat" value="${esc(c.alamat || '')}" placeholder="09810 Serdang, Kedah Darul Aman"></div>
+      <div><label>Program</label><input id="c_program" value="${esc(c.program || '')}" placeholder="Program Transformasi Sekolah 2025 (TS25)"></div>
+    </div>
+    <div class="grid2" style="margin-top:12px">
+      <div><label>Logo sekolah (kiri)</label><div class="row" style="align-items:center">${c.logoSekolah ? `<img src="${esc(c.logoSekolah)}" alt="Logo sekolah" style="height:56px;max-width:120px;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:8px;padding:4px">` : '<span class="muted">Tiada logo</span>'}<input type="file" id="c_logo" accept="image/*" style="display:none" onchange="muatLogoCetakan(this, 'logoSekolah')"><button class="btn sm" onclick="document.getElementById('c_logo').click()">Muat naik logo</button>${c.logoSekolah ? `<button class="btn sm danger" onclick="padamLogoCetakan('logoSekolah')">Padam logo</button>` : ''}</div></div>
+      <div><label>Logo kedua (kanan, cth logo TS25)</label><div class="row" style="align-items:center">${c.logoKedua ? `<img src="${esc(c.logoKedua)}" alt="Logo kedua" style="height:56px;max-width:120px;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:8px;padding:4px">` : '<span class="muted">Tiada logo</span>'}<input type="file" id="c_logo2" accept="image/*" style="display:none" onchange="muatLogoCetakan(this, 'logoKedua')"><button class="btn sm" onclick="document.getElementById('c_logo2').click()">Muat naik logo</button>${c.logoKedua ? `<button class="btn sm danger" onclick="padamLogoCetakan('logoKedua')">Padam logo</button>` : ''}</div></div>
+    </div>
+    <div class="grid2" style="margin-top:12px">
+      <div><label>Design — Jadual Guru</label><select id="c_tg">${[1, 2, 3].map(n => `<option value="${n}" ${c.templatGuru === n ? 'selected' : ''}>${n} — ${NAMA_REKA[n]}</option>`).join('')}</select><p class="muted" style="font-size:12px">1 Klasik aSc (gaya aSc asal) · 2 Korporat Moden (jalur header navy, baris berselang) · 3 Premium Elegan (navy + emas, fon serif)</p></div>
+      <div><label>Design — Jadual Kelas</label><select id="c_tk">${[1, 2, 3].map(n => `<option value="${n}" ${c.templatKelas === n ? 'selected' : ''}>${n} — ${NAMA_REKA[n]}</option>`).join('')}</select><p class="muted" style="font-size:12px">Design terakhir yang dipilih dalam pratonton cetakan jadi lalai untuk paparan itu.</p></div>
+    </div>
+    <div class="row" style="margin-top:12px"><button class="btn pri" onclick="simpanCetakan()">Simpan tetapan cetakan</button></div></div>`;
     return head('Maklumat Asas', 'Nama sekolah, hari persekolahan, bilangan waktu sehari dan masa setiap waktu.') +
     `<div class="card"><div class="grid2">
       <div><label>Nama sekolah</label><input id="s_school" value="${esc(s.school)}" placeholder="cth: SK Taman Ilmu"></div>
@@ -992,15 +1014,15 @@ const VIEWS = {
       <p class="muted sw_ringkas" data-set="${si}">${ringkasanRehat(st)}</p>
       <p class="muted" style="font-size:12px">Kelas guna set ini: ${kelasGunaSet(st.nama).join(', ') || '— (tiada kelas — jadi Waktu Utama)'}</p>
     </div>`).join('')}
-    <div class="row" style="margin-top:12px"><button class="btn" onclick="tambahSetWaktu()" ${s.setWaktu.length >= 10 ? 'disabled' : ''}>+ Tambah set waktu (maks 10)</button><button class="btn pri" onclick="saveSettings()">Simpan</button></div></div>` + nextBtn('classes', 'Seterusnya: Kelas');
+    <div class="row" style="margin-top:12px"><button class="btn" onclick="tambahSetWaktu()" ${s.setWaktu.length >= 10 ? 'disabled' : ''}>+ Tambah set waktu (maks 10)</button><button class="btn pri" onclick="saveSettings()">Simpan</button></div></div>${kadCetakan}` + nextBtn('classes', 'Seterusnya: Kelas');
   },
 
   classes() {
     const D = DB.settings.days.length;
     return head('Kelas', 'Senarai kelas di sekolah anda. Pilih Set Waktu setiap kelas (ikut tahap / sesi) — guru tidak akan clash kerana semakan guna masa sebenar.', `<button class="btn pri" onclick="editClass()">+ Kelas baharu</button>`) +
-    `<div class="card">${DB.classes.length ? `<table class="list"><tr><th>Nama kelas</th><th>Singkatan</th><th>Set Waktu</th><th>Waktu/minggu</th><th>Gabungan</th><th>Tidak boleh</th><th></th></tr>
+    `<div class="card">${DB.classes.length ? `<table class="list"><tr><th>Nama kelas</th><th>Singkatan</th><th>Guru Kelas</th><th>Set Waktu</th><th>Waktu/minggu</th><th>Gabungan</th><th>Tidak boleh</th><th></th></tr>
       ${DB.classes.map(c => { const u = classUnits(c); const capKelas = D * (setUntukKelas(c.id).periods || DB.settings.periods); const avail = capKelas - Object.keys(c.off).length;
-        return `<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.short)}</td><td><select onchange="tetapSetKelas('${c.id}', this.value)" title="Set Waktu kelas ini">${DB.settings.setWaktu.map(st => `<option value="${esc(st.nama)}" ${((c.setWaktu || '') === st.nama || (!c.setWaktu && st.nama === 'Waktu Utama')) ? 'selected' : ''}>${esc(st.nama)}</option>`).join('')}</select></td><td><span class="pill ${u <= avail ? 'ok' : 'bad'}">${u}/${avail}</span></td><td>${esc(c.groupSets || '—')}</td><td>${Object.keys(c.off).length} slot</td>
+        return `<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.short)}</td><td>${esc(c.guruKelas || '—')}</td><td><select onchange="tetapSetKelas('${c.id}', this.value)" title="Set Waktu kelas ini">${DB.settings.setWaktu.map(st => `<option value="${esc(st.nama)}" ${((c.setWaktu || '') === st.nama || (!c.setWaktu && st.nama === 'Waktu Utama')) ? 'selected' : ''}>${esc(st.nama)}</option>`).join('')}</select></td><td><span class="pill ${u <= avail ? 'ok' : 'bad'}">${u}/${avail}</span></td><td>${esc(c.groupSets || '—')}</td><td>${Object.keys(c.off).length} slot</td>
       <td style="text-align:right;white-space:nowrap"><button class="btn sm" onclick="editOff('classes','${c.id}')">Masa</button> <button class="btn sm" onclick="editClass('${c.id}')">Ubah</button> <button class="btn sm danger" onclick="removeItem('classes','${c.id}')">Padam</button></td></tr>`; }).join('')}</table>` : '<div class="empty">Belum ada kelas.</div>'}</div>` + nextBtn('rooms', 'Seterusnya: Bilik');
   },
 
@@ -1078,7 +1100,7 @@ const VIEWS = {
     const unplaced = viewState.overview ? DB.lessons.flatMap(l => remainingParts(l, DB.cards).map(len => ({l, len}))) : viewState.type !== 'room' && viewState.id ? unplacedFor(viewState.type, viewState.id) : [];
     const load = viewState.type === 'teacher' ? cardsFor('teacher', viewState.id).reduce((a, c) => a + c.len, 0) : null;
     return head('Jadual Waktu', `${esc(S.school)} · ${esc(S.year)} · ${placed}/${totalUnits} waktu disusun`,
-      `<button class="btn" onclick="window.print()">🖨 Cetak paparan</button><button class="btn" onclick="printAll()">🖨 Cetak semua ${viewState.type === 'class' ? 'kelas' : viewState.type === 'teacher' ? 'guru' : 'bilik'}</button><button class="btn" onclick="saveImage()">🖼 Simpan JPEG</button><button class="btn" onclick="exportCSV()">CSV</button><button class="btn" onclick="tunjukClash()">⚠ Semak Clash</button><button class="btn" onclick="unlockAll()">🔓 Buka kunci semua</button><div id="clashMsg" class="muted" style="margin-top:8px;font-size:13px"></div>`) +
+      `<button class="btn" onclick="window.print()">🖨 Cetak paparan</button>${!viewState.overview && (viewState.type === 'class' || viewState.type === 'teacher') ? `<button class="btn pri" onclick="tunjukCetakPro('${viewState.type}', '${viewState.id}')">🖨️ Cetak</button>` : ''}<button class="btn" onclick="printAll()">🖨 Cetak semua ${viewState.type === 'class' ? 'kelas' : viewState.type === 'teacher' ? 'guru' : 'bilik'}</button><button class="btn" onclick="saveImage()">🖼 Simpan JPEG</button><button class="btn" onclick="exportCSV()">CSV</button><button class="btn" onclick="tunjukClash()">⚠ Semak Clash</button><button class="btn" onclick="unlockAll()">🔓 Buka kunci semua</button><div id="clashMsg" class="muted" style="margin-top:8px;font-size:13px"></div>`) +
     demoHtml + `<div class="card no-print"><div class="row">
       <div style="display:flex;gap:6px">${[['class','Kelas'],['teacher','Guru'],['room','Bilik']].map(t => `<button class="btn ${viewState.type === t[0] ? 'pri' : ''}" onclick="viewState.type='${t[0]}';viewState.id='';selectedUnplaced=null;render()">${t[1]}</button>`).join('')}</div>
       <button class="btn ${viewState.overview ? 'pri' : ''}" onclick="viewState.overview=!viewState.overview;selectedUnplaced=null;render()">▦ Keseluruhan</button>
@@ -1417,6 +1439,8 @@ function buangKadBertindihRehat() {
   return buang;
 }
 function saveSettings() {
+  // v43 — Medan Tetapan Cetakan turut dibaca (jika paparan sedang dibuka).
+  bacaCetakan();
   const s = DB.settings;
   s.school = $('#s_school').value.trim(); s.year = $('#s_year').value.trim();
   const days = [...document.querySelectorAll('.s_day:checked')].map(x => x.value).sort((a, b) => ALL_DAYS.indexOf(a) - ALL_DAYS.indexOf(b));
@@ -1499,11 +1523,12 @@ function editSubject(id) {
 }
 function editClass(id) {
   const c = byId(DB.classes, id) || { name: '', short: '' };
-  modalForm(id ? 'Ubah kelas' : 'Kelas baharu', `<label>Nama kelas</label><input id="f_name" required value="${esc(c.name)}" placeholder="cth: 1 Amanah">${id ? `<div style="margin-top:10px"><label>Singkatan</label><input id="f_short" value="${esc(c.short)}"></div>` : '<p class="muted" style="font-size:12px">Tip: pisahkan dengan koma untuk tambah banyak kelas sekaligus (cth: 1A, 1B, 1C).</p>'}
+  modalForm(id ? 'Ubah kelas' : 'Kelas baharu', `<label>Nama kelas</label><input id="f_name" required value="${esc(c.name)}" placeholder="cth: 1 Amanah">${id ? `<div style="margin-top:10px"><label>Singkatan</label><input id="f_short" value="${esc(c.short)}"></div>
+    <div style="margin-top:10px"><label>Guru Kelas</label><input id="f_gk" value="${esc(c.guruKelas || '')}" placeholder="cth: SITI NOOR 'IZZAH BINTI ZAKARIAH"><small class="muted">Nama penuh guru kelas — dipaparkan pada header cetakan Jadual Kelas.</small></div>` : '<p class="muted" style="font-size:12px">Tip: pisahkan dengan koma untuk tambah banyak kelas sekaligus (cth: 1A, 1B, 1C).</p>'}
     <div style="margin-top:10px"><label>Gabungan kumpulan dibenarkan</label><input id="f_gs" value="${esc(c.groupSets || '')}" placeholder="cth: PAI, PM"><small class="muted">Hanya kumpulan dalam set yang sama boleh serentak. Pisahkan set dengan ; (cth: PAI, PM; BC, BT). Kosong = tiada gabungan.</small></div>`, () => {
     const v = $('#f_name').value.trim(); if (!v) return false; const gs = $('#f_gs').value.trim();
-    if (id) { c.name = v; c.short = $('#f_short').value.trim() || v; c.groupSets = gs; }
-    else v.split(',').map(x => x.trim()).filter(Boolean).forEach(n => DB.classes.push({ id: uid(), name: n, short: n, off: {}, groupSets: gs }));
+    if (id) { c.name = v; c.short = $('#f_short').value.trim() || v; c.groupSets = gs; c.guruKelas = $('#f_gk').value.trim(); }
+    else v.split(',').map(x => x.trim()).filter(Boolean).forEach(n => DB.classes.push({ id: uid(), name: n, short: n, off: {}, groupSets: gs, guruKelas: '' }));
   });
 }
 function editRoom(id) {
@@ -3486,6 +3511,344 @@ function printAll() {
 }
 
 /* =========================================================
+   v43 — TEMPLAT CETAKAN PROFESIONAL (Jadual Guru & Jadual Kelas)
+   Lapisan cetakan/PDF tambahan — grid kerja dalam app TIDAK diubah.
+   Tiru gaya cetakan aSc: header sekolah + logo, bar guru/kelas, grid
+   Ahad–Khamis, jadual ringkasan bawah. Render DATA SEBENAR app
+   (Set Waktu, waktu rehat, kad yang diletakkan sahaja).
+   ========================================================= */
+const NAMA_REKA = { 1: 'Klasik aSc', 2: 'Korporat Moden', 3: 'Premium Elegan' };
+// Nama guru pendek: perkataan pertama; kod "GURU A" dikekalkan penuh.
+function namaPendek(nama) {
+  const n = String(nama || '').trim();
+  if (!n) return '—';
+  if (/^GURU\s+[A-Z0-9]$/i.test(n)) return n.toUpperCase();
+  return n.split(/\s+/)[0];
+}
+// Tetapan cetakan yang sudah dilengkapkan dengan nilai lalai.
+function tetapanCetakan() {
+  const S = DB.settings, c = S.cetakan || {};
+  return {
+    namaSekolah: (c.namaSekolah || S.namaSekolah || S.school || 'SK SELAMA (K)').trim(),
+    alamat: (c.alamat || '').trim(),
+    program: (c.program || '').trim(),
+    tahun: (c.tahun || S.year || String(new Date().getFullYear())).trim(),
+    logoSekolah: c.logoSekolah || '', logoKedua: c.logoKedua || '',
+    templatGuru: [1, 2, 3].includes(+c.templatGuru) ? +c.templatGuru : 1,
+    templatKelas: [1, 2, 3].includes(+c.templatKelas) ? +c.templatKelas : 1
+  };
+}
+// v43 — Baca medan Tetapan Cetakan jika paparan Maklumat Asas sedang dibuka
+// (dipanggil oleh simpanCetakan() dan saveSettings()).
+function bacaCetakan() {
+  const c = DB.settings.cetakan = DB.settings.cetakan || {};
+  const g = id => { const el = document.getElementById(id); return el ? el.value.trim() : null; };
+  let v;
+  if ((v = g('c_nama')) !== null) c.namaSekolah = v;
+  if ((v = g('c_alamat')) !== null) c.alamat = v;
+  if ((v = g('c_program')) !== null) c.program = v;
+  if ((v = g('c_tahun')) !== null) c.tahun = v;
+  if ((v = g('c_tg')) !== null && [1, 2, 3].includes(+v)) c.templatGuru = +v;
+  if ((v = g('c_tk')) !== null && [1, 2, 3].includes(+v)) c.templatKelas = +v;
+}
+function simpanCetakan() { bacaCetakan(); normalize(); save(); render(); toast('Tetapan cetakan disimpan.'); }
+// v43 — Muat naik logo: saiz semula melalui canvas kepada maks 256px
+// (kekalkan nisbah), simpan sebagai data URL PNG dalam settings.
+function muatLogoCetakan(input, mana) {
+  const f = input && input.files && input.files[0]; if (!f) return;
+  if (!/^image\//.test(f.type || '')) return toast('Pilih fail imej (PNG/JPG).');
+  const rd = new FileReader();
+  rd.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const MAX = 256, sk = Math.min(1, MAX / Math.max(img.width || 1, img.height || 1));
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(img.width * sk)); cv.height = Math.max(1, Math.round(img.height * sk));
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      const c = DB.settings.cetakan = DB.settings.cetakan || {};
+      c[mana] = cv.toDataURL('image/png');
+      save(); render(); toast('Logo disimpan.');
+    };
+    img.onerror = () => toast('Fail imej tidak dapat dibaca.');
+    img.src = rd.result;
+  };
+  rd.onerror = () => toast('Fail tidak dapat dibaca.');
+  rd.readAsDataURL(f);
+}
+function padamLogoCetakan(mana) {
+  const c = DB.settings.cetakan = DB.settings.cetakan || {};
+  c[mana] = '';
+  save(); render(); toast('Logo dipadam.');
+}
+// Lajur untuk satu kelas: waktu mengajar + lajur REHAT (waktu rehat yang
+// ditick dan jurang rehat selepas waktu). Setiap lajur: {rehat, p, label, masa}.
+function lajurKelas(st) {
+  const cols = [];
+  (st.times || []).forEach((t, p) => {
+    if ((st.rehatSlots || []).includes(p)) { cols.push({ rehat: true, p, label: 'REHAT', masa: t.s + '–' + t.e }); return; }
+    cols.push({ rehat: false, p, label: String(p + 1), masa: t.s + '–' + t.e });
+    if ((st.breaks || []).includes(p) && st.times[p + 1]) cols.push({ rehat: true, p: p + 0.5, label: 'REHAT', masa: t.e + '–' + st.times[p + 1].s });
+  });
+  return cols;
+}
+// Paksi masa sepunya (union semua set) untuk paparan guru; lajur ditanda
+// REHAT jika ia terletak sepenuhnya dalam waktu rehat mana-mana set.
+function lajurGuru() {
+  const paksi = paksiMasa();
+  const tetingkap = [];
+  (DB.settings.setWaktu || []).forEach(st => {
+    (st.rehatSlots || []).forEach(i => { const t = st.times[i]; if (t) { const a = minitDariMasa(t.s), b = minitDariMasa(t.e); if (a != null && b != null && b > a) tetingkap.push({ mula: a, tamat: b }); } });
+    (st.breaks || []).forEach(i => { const a = minitDariMasa(st.times[i] && st.times[i].e), b = minitDariMasa(st.times[i + 1] && st.times[i + 1].s); if (a != null && b != null && b > a) tetingkap.push({ mula: a, tamat: b }); });
+  });
+  let n = 0;
+  return paksi.map(x => {
+    const rehat = tetingkap.some(w => x.mula >= w.mula && x.tamat <= w.tamat);
+    return { rehat, mula: x.mula, tamat: x.tamat, masa: x.s + '–' + x.e, label: rehat ? 'REHAT' : String(++n) };
+  });
+}
+// Grid cetakan: baris = hari, lajur = waktu (+ REHAT). Kad = kod besar +
+// baris kecil (guru: kod KELAS besar + subjek kecil; kelas: kod SUBJEK
+// besar + nama guru pendek). Hanya kad yang DILETAKKAN dimasukkan.
+function gridCetakHTML(jenis, id) {
+  const S = DB.settings;
+  const cards = cardsFor(jenis, id);
+  const ctx = buildCtx(0);
+  let cols;
+  const colIndexOfPeriod = p => cols.findIndex(c => !c.rehat && c.p === p);
+  const atomOfCard = c => {
+    const iv = selangKadCtx(ctx, c); if (!iv) return -1;
+    let idx = cols.findIndex(x => iv.mula >= x.mula && iv.mula < x.tamat);
+    if (idx < 0) idx = cols.findIndex(x => x.mula >= iv.mula);
+    return idx;
+  };
+  cols = jenis === 'class' ? lajurKelas(setUntukKelas(id)) : lajurGuru();
+  const at = {}, covered = {};
+  cards.forEach(c => {
+    if (jenis === 'class') {
+      const a = colIndexOfPeriod(c.period); if (a < 0) return;
+      const b = colIndexOfPeriod(c.period + c.len - 1); if (b < 0) return;
+      const k = c.day + '-' + a; if (at[k]) return;
+      at[k] = { c, span: b - a + 1 };
+      for (let j = a + 1; j <= b; j++) covered[c.day + '-' + j] = true;
+    } else {
+      const a = atomOfCard(c); if (a < 0) return;
+      const iv = selangKadCtx(ctx, c);
+      let b = a;
+      cols.forEach((x, j) => { if (j > a && x.mula < iv.tamat) b = j; });
+      const k = c.day + '-' + a; if (at[k]) return;
+      at[k] = { c, span: b - a + 1 };
+      for (let j = a + 1; j <= b; j++) covered[c.day + '-' + j] = true;
+    }
+  });
+  let h = '<table class="ct-grid"><thead><tr><th class="ct-hari"></th>';
+  if (jenis !== 'class') {
+    // Lajur REHAT yang sebenarnya mengandungi kad guru ini (kelas set lain
+    // masih mengajar waktu itu) bukan rehat — jadikan lajur waktu biasa
+    // dan nomborkan semula lajur mengajar.
+    for (let j = 0; j < cols.length; j++) {
+      for (let di = 0; di < S.days.length; di++) {
+        if (at[di + '-' + j] || covered[di + '-' + j]) { cols[j].rehat = false; break; }
+      }
+    }
+    let n = 0;
+    cols.forEach(c => { if (!c.rehat) c.label = String(++n); });
+  }
+  cols.forEach(col => { h += col.rehat ? `<th class="ct-rehat-h"><span>REHAT</span><small>${esc(col.masa)}</small></th>` : `<th><span>${esc(col.label)}</span><small>${esc(col.masa)}</small></th>`; });
+  h += '</tr></thead><tbody>';
+  S.days.forEach((hari, di) => {
+    h += `<tr><th class="ct-hari">${esc(hari.toUpperCase())}</th>`;
+    for (let j = 0; j < cols.length; j++) {
+      if (covered[di + '-' + j]) continue;
+      const col = cols[j];
+      const sel = at[di + '-' + j];
+      if (col.rehat && !sel) { h += '<td class="ct-rehat"><span>REHAT</span></td>'; continue; }
+      if (!sel) { h += '<td></td>'; continue; }
+      const l = lessonOf(sel.c.lessonId), s = subj(l.subjectId);
+      const besar = jenis === 'teacher' ? lClassesShort(l) : s.short;
+      const kecil = jenis === 'teacher' ? s.short : (l.teacherIds.map(t => namaPendek(teach(t).name)).join(' & ') || '—');
+      const warna = s.color;
+      h += `<td colspan="${sel.span}" class="ct-sel"><div class="ct-kad" style="background:${warna};color:${contrast(warna)}"><b>${esc(besar)}</b><small>${esc(kecil)}</small></div></td>`;
+    }
+    h += '</tr>';
+  });
+  return h + '</tbody></table>';
+}
+// Jadual ringkasan bawah (seperti contoh aSc): guru = MATA PELAJARAN |
+// KELAS | JUMLAH; kelas = MATA PELAJARAN | GURU | JUMLAH. Kiraan dari kad
+// yang DILETAKKAN sahaja. Kelas: tambah baris REHAT (waktu rehat seminggu)
+// dan JUMLAH termasuk REHAT (seperti contoh kelas aSc: 45 + 5 = 50).
+function ringkasanCetakHTML(jenis, id) {
+  const S = DB.settings;
+  const cards = cardsFor(jenis, id);
+  const rows = {};
+  cards.forEach(c => {
+    const l = lessonOf(c.lessonId); if (!l) return;
+    const s = subj(l.subjectId);
+    if (jenis === 'teacher') {
+      l.classIds.forEach(cid => {
+        const k = s.name + '|' + klass(cid).name;
+        const r = rows[k] = rows[k] || { mata: s.name, kol2: klass(cid).name, jumlah: 0 };
+        r.jumlah += c.len;
+      });
+    } else {
+      const gurus = l.teacherIds.map(t => teach(t).name).join(' & ') || 'Tanpa guru';
+      const k = s.name + '|' + gurus;
+      const r = rows[k] = rows[k] || { mata: s.name, kol2: gurus, jumlah: 0 };
+      r.jumlah += c.len;
+    }
+  });
+  const senarai = Object.values(rows).sort((a, b) => (a.mata < b.mata ? -1 : a.mata > b.mata ? 1 : (a.kol2 < b.kol2 ? -1 : a.kol2 > b.kol2 ? 1 : 0)));
+  let jumlah = senarai.reduce((a, r) => a + r.jumlah, 0);
+  if (jenis === 'class') {
+    const st = setUntukKelas(id);
+    const rehat = ((st.rehatSlots || []).length + (st.breaks || []).length) * S.days.length;
+    if (rehat > 0) { senarai.push({ mata: 'REHAT', kol2: '', jumlah: rehat }); jumlah += rehat; }
+  }
+  const kol2 = jenis === 'teacher' ? 'KELAS' : 'GURU';
+  let h = '<table class="ct-ringkas"><thead><tr><th>MATA PELAJARAN</th><th>' + kol2 + '</th><th>JUMLAH</th></tr></thead><tbody>';
+  senarai.forEach(r => { h += `<tr><td>${esc(r.mata)}</td><td>${esc(r.kol2)}</td><td class="ct-num">${r.jumlah}</td></tr>`; });
+  if (!senarai.length) h += '<tr><td colspan="3" class="ct-num">Tiada kad disusun</td></tr>';
+  h += `<tr class="ct-jumlah"><td></td><td></td><td class="ct-num">${jumlah}</td></tr></tbody></table>`;
+  return h;
+}
+// CSS cetakan: asas = Design 1 (Klasik aSc); reka 2/3 ganti gaya.
+function cetakCSS(reka) {
+  const asas = `
+    @page { size: A4 landscape; margin: 10mm; }
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; box-sizing: border-box; }
+    body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #111; background: #fff; }
+    .ct-wrap { width: 100%; }
+    .ct-head { display: flex; align-items: center; gap: 14px; }
+    .ct-logo { width: 92px; height: 72px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .ct-logo img { max-width: 92px; max-height: 72px; object-fit: contain; }
+    .ct-logo-ph { width: 72px; height: 72px; border: 2px solid #1e3a5f; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 22px; color: #1e3a5f; }
+    .ct-tengah { flex: 1; text-align: center; }
+    .ct-sekolah { font-size: 24px; font-weight: 900; color: #0f2a5c; letter-spacing: .5px; }
+    .ct-alamat { font-size: 12px; margin-top: 2px; }
+    .ct-program { font-size: 13px; font-weight: 700; margin-top: 2px; }
+    .ct-tahun { font-size: 15px; font-weight: 800; margin-top: 10px; text-align: left; }
+    .ct-bar { margin-top: 4px; padding: 7px 14px; border-radius: 20px; background: #cbcdf5; text-align: center; font-weight: 800; font-size: 14px; letter-spacing: .5px; }
+    .ct-grid { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 10px; }
+    .ct-grid th, .ct-grid td { border: 1px solid #111; padding: 2px; height: 44px; text-align: center; vertical-align: middle; }
+    .ct-grid th { font-size: 11px; }
+    .ct-grid th small { display: block; font-size: 9px; font-weight: 400; }
+    .ct-hari { width: 62px; font-size: 13px; background: #cbcdf5; }
+    .ct-rehat { background: #eef; font-size: 10px; font-weight: 800; letter-spacing: 1px; color: #555; }
+    .ct-rehat-h { background: #eef; }
+    .ct-kad { border-radius: 4px; padding: 3px 2px; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+    .ct-kad b { font-size: 15px; line-height: 1.1; }
+    .ct-kad small { font-size: 10px; line-height: 1.1; }
+    .ct-bawah { display: flex; justify-content: flex-end; margin-top: 12px; }
+    .ct-ringkas { border-collapse: collapse; width: 55%; font-size: 11px; }
+    .ct-ringkas th, .ct-ringkas td { border: 1px solid #111; padding: 4px 8px; text-align: left; }
+    .ct-ringkas th { background: #eee; }
+    .ct-num { text-align: right; }
+    .ct-jumlah td { font-weight: 800; background: #eee; }
+    .ct-kaki { margin-top: 10px; font-size: 10px; color: #666; }
+  `;
+  if (reka === 2) return asas + `
+    .reka-2 .ct-head { background: #0f2a5c; color: #fff; padding: 12px 16px; border-radius: 10px 10px 0 0; }
+    .reka-2 .ct-sekolah { color: #fff; }
+    .reka-2 .ct-alamat { color: #dbeafe; }
+    .reka-2 .ct-program { color: #93c5fd; }
+    .reka-2 .ct-logo-ph { border-color: #fff; color: #fff; }
+    .reka-2 .ct-bar { background: #0f2a5c; color: #fff; border-radius: 6px; }
+    .reka-2 .ct-grid th, .reka-2 .ct-grid td { border-color: #cbd5e1; }
+    .reka-2 .ct-hari { background: #eef2f7; color: #0f2a5c; }
+    .reka-2 .ct-grid tbody tr:nth-child(even) td:not(.ct-rehat) { background: #f8fafc; }
+    .reka-2 .ct-rehat, .reka-2 .ct-rehat-h { background: #ccfbf1; color: #0f766e; }
+    .reka-2 .ct-ringkas th { background: #0f2a5c; color: #fff; }
+    .reka-2 .ct-ringkas th, .reka-2 .ct-ringkas td { border-color: #cbd5e1; }
+    .reka-2 .ct-ringkas tbody tr:nth-child(even) td:not(.ct-num) { background: #f8fafc; }
+    .reka-2 .ct-jumlah td { background: #0f2a5c; color: #fff; }
+  `;
+  if (reka === 3) return asas + `
+    .reka-3 .ct-head { border-bottom: 3px solid #c9a227; padding-bottom: 10px; }
+    .reka-3 .ct-sekolah { font-family: Georgia, 'Times New Roman', serif; color: #0f2a5c; border-bottom: 3px solid #c9a227; display: inline-block; padding: 0 18px 4px; }
+    .reka-3 .ct-bar { background: #0f2a5c; color: #d4af37; border-radius: 6px; }
+    .reka-3 .ct-hari { background: #0f2a5c; color: #fff; }
+    .reka-3 .ct-grid th, .reka-3 .ct-grid td { border-color: #0f2a5c; }
+    .reka-3 .ct-rehat, .reka-3 .ct-rehat-h { background: #fdf6d8; color: #8a6d1b; }
+    .reka-3 .ct-ringkas th { background: #0f2a5c; color: #fff; }
+    .reka-3 .ct-jumlah td { background: #d4af37; color: #111; }
+    .reka-3 .ct-logo-ph { border-color: #c9a227; color: #0f2a5c; }
+  `;
+  return asas;
+}
+// v43 — Dokumen cetakan lengkap (A4 landscape) untuk satu guru / satu kelas.
+function cetakHTML(jenis, id, reka) {
+  reka = [1, 2, 3].includes(+reka) ? +reka : 1;
+  const ct = tetapanCetakan();
+  const obj = jenis === 'teacher' ? byId(DB.teachers, id) : byId(DB.classes, id);
+  if (!obj) return '';
+  const nama = obj.name;
+  const guruKelas = jenis === 'class' ? (obj.guruKelas || '—') : '';
+  const inisial = ct.namaSekolah.split(/\s+/).filter(w => /^[A-ZÀ-Ž]/.test(w)).slice(0, 2).map(w => w[0]).join('') || 'SK';
+  const logoKiri = ct.logoSekolah ? `<img src="${ct.logoSekolah}" alt="Logo sekolah">` : `<div class="ct-logo-ph">${esc(inisial)}</div>`;
+  const logoKanan = ct.logoKedua ? `<img src="${ct.logoKedua}" alt="Logo kedua">` : '';
+  const bar = jenis === 'teacher'
+    ? `GURU : ${esc(nama.toUpperCase())}`
+    : `KELAS : ${esc(nama.toUpperCase())} &nbsp;&nbsp; GURU KELAS : ${esc((guruKelas || '—').toUpperCase())}`;
+  const tajuk = jenis === 'teacher' ? 'Jadual Guru — ' + nama : 'Jadual Kelas — ' + nama;
+  const tarikh = new Date().toLocaleDateString('ms-MY');
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(tajuk)}</title><style>${cetakCSS(reka)}</style></head><body><div class="ct-wrap reka-${reka}">
+    <div class="ct-head">
+      <div class="ct-logo">${logoKiri}</div>
+      <div class="ct-tengah"><div class="ct-sekolah">${esc(ct.namaSekolah.toUpperCase())}</div>
+      ${ct.alamat ? `<div class="ct-alamat">${esc(ct.alamat.toUpperCase())}</div>` : ''}
+      ${ct.program ? `<div class="ct-program">${esc(ct.program)}</div>` : ''}</div>
+      <div class="ct-logo">${logoKanan}</div>
+    </div>
+    <div class="ct-tahun">TAHUN ${esc(ct.tahun)}</div>
+    <div class="ct-bar">${bar}</div>
+    ${gridCetakHTML(jenis, id)}
+    <div class="ct-bawah">${ringkasanCetakHTML(jenis, id)}</div>
+    <div class="ct-kaki">Dijana oleh Digital Timetable · ${esc(tarikh)} · ${esc(NAMA_REKA[reka])}</div>
+  </div></body></html>`;
+}
+// v43 — Modal pratonton cetakan: pilih design, pratonton live (iframe),
+// Cetak / Simpan PDF, atau buka di tab baharu (blob URL).
+let cetakPro = null;
+function tunjukCetakPro(jenis, id) {
+  if (jenis !== 'class' && jenis !== 'teacher') return;
+  const ct = tetapanCetakan();
+  cetakPro = { jenis, id, reka: jenis === 'teacher' ? ct.templatGuru : ct.templatKelas };
+  const obj = jenis === 'teacher' ? byId(DB.teachers, id) : byId(DB.classes, id);
+  openModal(`<h3>🖨️ Cetak ${jenis === 'teacher' ? 'Jadual Guru' : 'Jadual Kelas'} — ${esc(obj ? obj.name : '')}</h3>
+    <div class="row" id="cetakRekaRow" style="margin:8px 0">${[1, 2, 3].map(n => `<button class="btn ${cetakPro.reka === n ? 'pri' : ''}" data-reka="${n}" onclick="tukarRekaCetak(${n})">${n} — ${NAMA_REKA[n]}</button>`).join('')}</div>
+    <iframe id="cetakFrame" title="Pratonton cetakan" style="width:100%;height:55vh;border:1px solid var(--line);border-radius:10px;background:#fff"></iframe>
+    <p class="muted" style="font-size:12px;margin-top:8px">Ubah header &amp; logo di Tetapan &gt; Tetapan Cetakan. Dalam pratonton ini muat turun terus disekat — guna "Cetak / Simpan PDF" atau "Buka di tab baharu".</p>
+    <div class="actions"><button class="btn" onclick="bukaCetakTab()">🔗 Buka di tab baharu</button><button class="btn pri" onclick="cetakProPrint()">🖨️ Cetak / Simpan PDF</button><button class="btn" onclick="closeModal()">Tutup</button></div>`);
+  paparCetakPro();
+}
+function paparCetakPro() {
+  if (!cetakPro) return;
+  const fr = document.getElementById('cetakFrame'); if (!fr) return;
+  fr.srcdoc = cetakHTML(cetakPro.jenis, cetakPro.id, cetakPro.reka);
+  document.querySelectorAll('#cetakRekaRow .btn').forEach(b => b.classList.toggle('pri', +b.dataset.reka === cetakPro.reka));
+}
+function tukarRekaCetak(n) {
+  if (!cetakPro) return;
+  cetakPro.reka = n;
+  // Design terakhir yang dipilih jadi lalai untuk paparan ini.
+  const c = DB.settings.cetakan = DB.settings.cetakan || {};
+  if (cetakPro.jenis === 'teacher') c.templatGuru = n; else c.templatKelas = n;
+  save();
+  paparCetakPro();
+}
+function cetakProPrint() {
+  const fr = document.getElementById('cetakFrame');
+  if (fr && fr.contentWindow && fr.contentWindow.print) fr.contentWindow.print();
+  else toast('Pratonton belum sedia — cuba lagi.');
+}
+function bukaCetakTab() {
+  if (!cetakPro) return;
+  const html = cetakHTML(cetakPro.jenis, cetakPro.id, cetakPro.reka);
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  window.open(url, '_blank');
+}
+
+/* =========================================================
    GOOGLE SHEET / XLSX IMPORT (format eksport aSc TimeTables)
    ========================================================= */
 const DAY_ABBR = { AHD: 'Ahad', ISN: 'Isnin', SEL: 'Selasa', RAB: 'Rabu', KHA: 'Khamis', JUM: 'Jumaat', SAB: 'Sabtu', SUN: 'Ahad', MON: 'Isnin', TUE: 'Selasa', WED: 'Rabu', THU: 'Khamis', FRI: 'Jumaat', SAT: 'Sabtu' };
@@ -3669,7 +4032,7 @@ function buildFromTabs(tabs, log) {
   const oldColor = {}; [...DB.subjects, ...DB.teachers].forEach(x => oldColor[up(x.name)] = x.color);
 
   tSub.rows.forEach((r, i) => { const name = tSub.get(r, 'Subject'); if (!name) return; d.subjects.push({ id: uid(), name, short: tSub.get(r, 'Short') || name, color: oldColor[up(name)] || PALETTE[i % PALETTE.length], off: parseTimeOff(tSub.get(r, 'Time off'), days, P) }); });
-  if (tCls) tCls.rows.forEach(r => { const name = tCls.get(r, 'Class'); if (!name) return; d.classes.push({ id: uid(), name, short: tCls.get(r, 'Short') || name, off: parseTimeOff(tCls.get(r, 'Time off'), days, P), setWaktu: (tCls.get(r, 'Set Waktu') || '').trim() }); });
+  if (tCls) tCls.rows.forEach(r => { const name = tCls.get(r, 'Class'); if (!name) return; d.classes.push({ id: uid(), name, short: tCls.get(r, 'Short') || name, off: parseTimeOff(tCls.get(r, 'Time off'), days, P), setWaktu: (tCls.get(r, 'Set Waktu') || '').trim(), guruKelas: tCls.get(r, 'Guru Kelas') || '' }); });
   if (tRoom) tRoom.rows.forEach(r => { const name = tRoom.get(r, 'Name'); if (!name) return; d.rooms.push({ id: uid(), name, short: tRoom.get(r, 'Short') || name }); });
   if (tTch) tTch.rows.forEach((r, i) => { const name = tTch.get(r, 'Name'); if (!name) return; d.teachers.push({ id: uid(), name, short: tTch.get(r, 'Short') || name, color: oldColor[up(name)] || PALETTE[i % PALETTE.length], off: parseTimeOff(tTch.get(r, 'Time off'), days, P), maxDay: 0, tel: tTch.get(r, 'Telefon') || '' }); });
 
