@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbw40Ic46WAmt0KuZRWHuPByZF-rhgc5o7Uu3ajEfdEVr35jJixpVKqQCWC72NgLGqRe/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -127,6 +127,14 @@ table.overview .day-start{border-left:2px solid var(--overview-text)}
 .modal{position:fixed;inset:0;background:rgba(3,6,14,.7);display:none;align-items:center;justify-content:center;z-index:50;padding:16px}
 .modal.show{display:flex}
 .box{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:22px;width:min(560px,100%);max-height:90vh;overflow:auto;box-shadow:var(--shadow)}
+/* v44 — Modal pratonton cetakan lebar (hampir skrin penuh); modal lain kekal 560px. */
+.box.ct-lebar{width:min(1500px,96vw);height:94vh;max-height:94vh;display:flex;flex-direction:column}
+.box.ct-lebar.ct-penuh{width:100vw;height:100vh;max-height:100vh;border-radius:0}
+#modal.ct-penuh-bg{padding:0}
+#cetakFrame{flex:1;min-height:0;width:100%;border:1px solid var(--line);border-radius:10px;background:#fff}
+#cetakRekaRow{flex-wrap:wrap}
+.box.ct-lebar .actions{flex-wrap:wrap}
+@media (max-width:640px){.box.ct-lebar{width:96vw;height:94vh;padding:14px}}
 .box h3{margin-bottom:14px}
 .box .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
 .offgrid{border-collapse:separate;border-spacing:3px}
@@ -796,8 +804,8 @@ function classUnits(c) {
    UI HELPERS
    ========================================================= */
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3000); }
-function openModal(html) { $('#mbox').innerHTML = html; $('#modal').classList.add('show'); const f = $('#mbox input,#mbox select'); if (f) f.focus(); }
-function closeModal() { $('#modal').classList.remove('show'); }
+function openModal(html) { const b = $('#mbox'); b.classList.remove('ct-lebar', 'ct-penuh'); $('#modal').classList.remove('ct-penuh-bg'); b.innerHTML = html; $('#modal').classList.add('show'); const f = $('#mbox input,#mbox select'); if (f) f.focus(); }
+function closeModal() { $('#modal').classList.remove('show'); const b = $('#mbox'); b.classList.remove('ct-lebar', 'ct-penuh'); $('#modal').classList.remove('ct-penuh-bg'); }
 $('#modal').addEventListener('mousedown', e => { if (e.target.id === 'modal') closeModal(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 const opts = (arr, sel, label = x => x.name, empty) => {
@@ -3816,10 +3824,20 @@ function tunjukCetakPro(jenis, id) {
   const obj = jenis === 'teacher' ? byId(DB.teachers, id) : byId(DB.classes, id);
   openModal(`<h3>🖨️ Cetak ${jenis === 'teacher' ? 'Jadual Guru' : 'Jadual Kelas'} — ${esc(obj ? obj.name : '')}</h3>
     <div class="row" id="cetakRekaRow" style="margin:8px 0">${[1, 2, 3].map(n => `<button class="btn ${cetakPro.reka === n ? 'pri' : ''}" data-reka="${n}" onclick="tukarRekaCetak(${n})">${n} — ${NAMA_REKA[n]}</button>`).join('')}</div>
-    <iframe id="cetakFrame" title="Pratonton cetakan" style="width:100%;height:55vh;border:1px solid var(--line);border-radius:10px;background:#fff"></iframe>
+    <iframe id="cetakFrame" title="Pratonton cetakan"></iframe>
     <p class="muted" style="font-size:12px;margin-top:8px">Ubah header &amp; logo di Tetapan &gt; Tetapan Cetakan. Dalam pratonton ini muat turun terus disekat — guna "Cetak / Simpan PDF" atau "Buka di tab baharu".</p>
-    <div class="actions"><button class="btn" onclick="bukaCetakTab()">🔗 Buka di tab baharu</button><button class="btn pri" onclick="cetakProPrint()">🖨️ Cetak / Simpan PDF</button><button class="btn" onclick="closeModal()">Tutup</button></div>`);
+    <div class="actions"><button class="btn" id="ctPenuhBtn" onclick="tukarSkrinPenuhCetak()">⛶ Skrin Penuh</button><button class="btn" onclick="bukaCetakTab()">🔗 Buka di tab baharu</button><button class="btn pri" onclick="cetakProPrint()">🖨️ Cetak / Simpan PDF</button><button class="btn" onclick="closeModal()">Tutup</button></div>`);
+  // v44 — Modal cetakan sahaja jadi lebar (hampir skrin penuh); modal lain kekal 560px.
+  $('#mbox').classList.add('ct-lebar');
   paparCetakPro();
+}
+// v44 — Togol skrin penuh untuk modal pratonton cetakan sahaja.
+function tukarSkrinPenuhCetak() {
+  const b = $('#mbox');
+  const penuh = b.classList.toggle('ct-penuh');
+  $('#modal').classList.toggle('ct-penuh-bg', penuh);
+  const btn = document.getElementById('ctPenuhBtn');
+  if (btn) btn.textContent = penuh ? '⛶ Keluar skrin penuh' : '⛶ Skrin Penuh';
 }
 function paparCetakPro() {
   if (!cetakPro) return;
