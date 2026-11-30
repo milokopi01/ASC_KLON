@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwERSEODQM-OBk2Hulfuaov-a9NTsxyKpMPCfwebkzrv8Bh2bcR0jKpUyklta674Xdl/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -966,7 +966,7 @@ const VIEWS = {
   settings() {
     const s = DB.settings, c = s.cetakan || {};
     // v43 — Kad Tetapan Cetakan (header, logo, design).
-    const kadCetakan = `<div class="card"><h3>🖨️ Tetapan Cetakan</h3>
+    const kadCetakan = `<div class="card" id="kadCetakan"><h3>🖨️ Tetapan Cetakan</h3>
     <p class="muted">Header, logo dan design templat cetakan profesional (Jadual Guru &amp; Jadual Kelas). Logo disimpan dalam app (disaiz semula maks 256px) dan disegerak ke Google Sheet bersama jadual.</p>
     <div class="grid2">
       <div><label>Nama sekolah (header)</label><input id="c_nama" value="${esc(c.namaSekolah || '')}" placeholder="${esc(s.namaSekolah || s.school || 'SK SELAMA (K)')}"></div>
@@ -1108,7 +1108,7 @@ const VIEWS = {
     const unplaced = viewState.overview ? DB.lessons.flatMap(l => remainingParts(l, DB.cards).map(len => ({l, len}))) : viewState.type !== 'room' && viewState.id ? unplacedFor(viewState.type, viewState.id) : [];
     const load = viewState.type === 'teacher' ? cardsFor('teacher', viewState.id).reduce((a, c) => a + c.len, 0) : null;
     return head('Jadual Waktu', `${esc(S.school)} · ${esc(S.year)} · ${placed}/${totalUnits} waktu disusun`,
-      `<button class="btn" onclick="window.print()">🖨 Cetak paparan</button>${!viewState.overview && (viewState.type === 'class' || viewState.type === 'teacher') ? `<button class="btn pri" onclick="tunjukCetakPro('${viewState.type}', '${viewState.id}')">🖨️ Cetak</button>` : ''}<button class="btn" onclick="printAll()">🖨 Cetak semua ${viewState.type === 'class' ? 'kelas' : viewState.type === 'teacher' ? 'guru' : 'bilik'}</button><button class="btn" onclick="saveImage()">🖼 Simpan JPEG</button><button class="btn" onclick="exportCSV()">CSV</button><button class="btn" onclick="tunjukClash()">⚠ Semak Clash</button><button class="btn" onclick="unlockAll()">🔓 Buka kunci semua</button><div id="clashMsg" class="muted" style="margin-top:8px;font-size:13px"></div>`) +
+      `<button class="btn pri" onclick="cetakPaparan()">🖨️ Cetak</button><button class="btn" onclick="printAll()">🖨 Cetak semua ${viewState.type === 'class' ? 'kelas' : viewState.type === 'teacher' ? 'guru' : 'bilik'}</button><button class="btn" onclick="saveImage()">🖼 Simpan JPEG</button><button class="btn" onclick="exportCSV()">CSV</button><button class="btn" onclick="tunjukClash()">⚠ Semak Clash</button><button class="btn" onclick="unlockAll()">🔓 Buka kunci semua</button><div id="clashMsg" class="muted" style="margin-top:8px;font-size:13px"></div>`) +
     demoHtml + `<div class="card no-print"><div class="row">
       <div style="display:flex;gap:6px">${[['class','Kelas'],['teacher','Guru'],['room','Bilik']].map(t => `<button class="btn ${viewState.type === t[0] ? 'pri' : ''}" onclick="viewState.type='${t[0]}';viewState.id='';selectedUnplaced=null;render()">${t[1]}</button>`).join('')}</div>
       <button class="btn ${viewState.overview ? 'pri' : ''}" onclick="viewState.overview=!viewState.overview;selectedUnplaced=null;render()">▦ Keseluruhan</button>
@@ -3817,6 +3817,16 @@ function cetakHTML(jenis, id, reka) {
 // v43 — Modal pratonton cetakan: pilih design, pratonton live (iframe),
 // Cetak / Simpan PDF, atau buka di tab baharu (blob URL).
 let cetakPro = null;
+// v45 — SATU butang Cetak: kelas/guru → modal templat profesional;
+// Bilik atau Keseluruhan (overview) → cetak paparan seperti dahulu (tiada templat).
+function cetakPaparan() {
+  if (!viewState.overview && (viewState.type === 'class' || viewState.type === 'teacher')) {
+    let id = viewState.id;
+    if (!id) { const l = viewState.type === 'class' ? DB.classes : DB.teachers; if (l.length) id = l[0].id; }
+    if (id) { tunjukCetakPro(viewState.type, id); return; }
+  }
+  window.print();
+}
 function tunjukCetakPro(jenis, id) {
   if (jenis !== 'class' && jenis !== 'teacher') return;
   const ct = tetapanCetakan();
@@ -3825,11 +3835,24 @@ function tunjukCetakPro(jenis, id) {
   openModal(`<h3>🖨️ Cetak ${jenis === 'teacher' ? 'Jadual Guru' : 'Jadual Kelas'} — ${esc(obj ? obj.name : '')}</h3>
     <div class="row" id="cetakRekaRow" style="margin:8px 0">${[1, 2, 3].map(n => `<button class="btn ${cetakPro.reka === n ? 'pri' : ''}" data-reka="${n}" onclick="tukarRekaCetak(${n})">${n} — ${NAMA_REKA[n]}</button>`).join('')}</div>
     <iframe id="cetakFrame" title="Pratonton cetakan"></iframe>
-    <p class="muted" style="font-size:12px;margin-top:8px">Ubah header &amp; logo di Tetapan &gt; Tetapan Cetakan. Dalam pratonton ini muat turun terus disekat — guna "Cetak / Simpan PDF" atau "Buka di tab baharu".</p>
+    <p class="muted" style="font-size:12px;margin-top:8px">Header, logo &amp; design diedit di Tetapan Cetakan. Dalam pratonton ini muat turun terus disekat — guna "Cetak / Simpan PDF" atau "Buka di tab baharu". <button class="btn sm" onclick="pergiKeTetapanCetakan()">✏️ Edit header &amp; logo</button></p>
     <div class="actions"><button class="btn" id="ctPenuhBtn" onclick="tukarSkrinPenuhCetak()">⛶ Skrin Penuh</button><button class="btn" onclick="bukaCetakTab()">🔗 Buka di tab baharu</button><button class="btn pri" onclick="cetakProPrint()">🖨️ Cetak / Simpan PDF</button><button class="btn" onclick="closeModal()">Tutup</button></div>`);
   // v44 — Modal cetakan sahaja jadi lebar (hampir skrin penuh); modal lain kekal 560px.
   $('#mbox').classList.add('ct-lebar');
   paparCetakPro();
+}
+// v45 — Dari modal cetakan terus ke kad Tetapan Cetakan (serlahkan seperti pergiKeFilter).
+function pergiKeTetapanCetakan() {
+  closeModal();
+  go('settings');
+  setTimeout(() => {
+    const el = document.getElementById('kadCetakan');
+    if (el) {
+      if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.add('filter-flash');
+      setTimeout(() => el.classList.remove('filter-flash'), 3500);
+    }
+  }, 40);
 }
 // v44 — Togol skrin penuh untuk modal pratonton cetakan sahaja.
 function tukarSkrinPenuhCetak() {
