@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyK4U5INaQDqDPSqvzZQGtIl44ifwArG80Dfym2v4sgqlpHqBTpoClrNDnI6CyoLI2z/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -575,7 +575,28 @@ const sesiKod = () => { const s = getSession(); return s ? (s.kod || '') : ''; }
 const authParams = () => { const s = getSession(); return s ? ('&emel=' + encodeURIComponent(s.emel || '') + '&token=' + encodeURIComponent(s.token || '')) : ''; };
 const authBody = () => { const s = getSession(); return s ? { emel: s.emel || '', token: s.token || '' } : {}; };
 // Server kata sesi tamat / belum log masuk: buang sesi, hantar ke skrin auth.
-function perluLogin(j) { if (j && !j.ok && j.code === 'LOGIN_DIPERLUKAN') { setSession(null); toast('Sesi anda tamat — sila log masuk semula.'); go('auth'); return true; } return false; }
+// v42 — Data jadual tempatan (KEY) TIDAK dipadam — hanya sesi hilang. Emel
+// sesi yang ditamatkan disimpan (dt-emel-terakhir) supaya selepasAuth tahu
+// log masuk semula itu pengguna yang sama dan kekalkan datanya.
+const EMEL_AKHIR_KEY = 'dt-emel-terakhir';
+function perluLogin(j) { if (j && !j.ok && j.code === 'LOGIN_DIPERLUKAN') { const s = getSession(); try { if (s && s.emel) localStorage.setItem(EMEL_AKHIR_KEY, String(s.emel).toLowerCase()); } catch (e) {} setSession(null); toast('Sesi tamat — log masuk semula. Data dalam peranti anda masih tersimpan.'); go('auth'); return true; } return false; }
+// v42 — Sesi Kekal: cap jari kandungan DB untuk kesan perubahan tempatan yang
+// belum disegerak ke Google Sheet. Disimpan sebagai {hash, kod} setiap kali
+// hantaran/muat turun berjaya; jika cap jari semasa berbeza, maknanya ada
+// perubahan tempatan yang Sheet belum ada — syncSheet mesti hantar dahulu,
+// bukan tulis ganti DB tempatan dengan salinan Sheet yang lebih lama.
+const DIRTY_KEY = 'dt-dirty';
+function capJariDB() {
+  try {
+    const s = JSON.stringify(DB);
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < s.length; i++) { const ch = s.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+    return (h2 >>> 0).toString(16) + (h1 >>> 0).toString(16) + ':' + s.length;
+  } catch (e) { return ''; }
+}
+function bacaCapKotor() { try { const v = JSON.parse(localStorage.getItem(DIRTY_KEY) || 'null'); return (v && v.hash && v.kod) ? v : null; } catch (e) { return null; } }
+function simpanCapKotor(kod, cap) { try { localStorage.setItem(DIRTY_KEY, JSON.stringify({ hash: cap || capJariDB(), kod: kod || DB.settings.kodSekolah })); } catch (e) {} }
+function adaPerubahanBelumSync(kod) { const lama = bacaCapKotor(); return !!(lama && lama.kod === normKod(kod) && lama.hash && lama.hash !== capJariDB()); }
 // v17 — SATU URL Apps Script tetap untuk semua kod sekolah. Fungsi ini dikekalkan
 // supaya semua tempat yang memanggilnya tidak perlu diubah.
 function sheetUrlFor(kod) { return DEFAULT_API; }
@@ -718,18 +739,23 @@ function readableRows() {
   return rows;
 }
 async function pushToSheet(manual) {
-  if (demoMode || isDemoKod(DB.settings.kodSekolah)) { if (manual) { const el = document.querySelector('#s_log'); if (el) el.textContent = 'Kod contoh — data contoh tidak disimpan ke Google Sheet.'; } return; }
-  if (generating && !manual) { schedulePush(); return; }
+  if (demoMode || isDemoKod(DB.settings.kodSekolah)) { if (manual) { const el = document.querySelector('#s_log'); if (el) el.textContent = 'Kod contoh — data contoh tidak disimpan ke Google Sheet.'; } return false; }
+  if (generating && !manual) { schedulePush(); return false; }
   const lg = m => { const el = document.querySelector('#s_log'); if (el) el.textContent = m; };
-  if (!canPush()) { if (manual) lg('✗ Perlu URL Apps Script (berakhir /exec) dan kata laluan admin.'); return; }
+  if (!canPush()) { if (manual) lg('✗ Perlu URL Apps Script (berakhir /exec) dan kata laluan admin.'); return false; }
   if (manual) lg('Menyimpan ke Google Sheet…');
+  // v42 — Cap jari kandungan yang dihantar: jika DB berubah semasa hantaran,
+  // cap jari ini (bukan cap jari semasa) yang disimpan sebagai sudah disegerak.
+  const capHantar = capJariDB();
   try {
     const json = JSON.stringify(DB), chunks = []; for (let i = 0; i < json.length; i += 40000) chunks.push(json.slice(i, i + 40000));
     // v13 — simpan keadaan penuh ke bahagian _APP_STATE dalam tab sekolah ini sahaja.
     const r = await fetch(sheetUrlFor(DB.settings.kodSekolah).trim(), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'saveState', kod: DB.settings.kodSekolah, key: schoolPin() || adminKey(), chunks, readable: readableRows(), at: new Date().toISOString(), ...authBody() }), redirect: 'follow' });
-    const j = await r.json(); if (perluLogin(j)) return; if (!j.ok) throw new Error(/tidak dikenali/.test(j.error || '') ? 'Kod Apps Script lama. Tampal Code.gs terkini, kemudian Deploy > Manage deployments > Edit > Version: New version > Deploy.' : j.error);
+    const j = await r.json(); if (perluLogin(j)) return false; if (!j.ok) throw new Error(/tidak dikenali/.test(j.error || '') ? 'Kod Apps Script lama. Tampal Code.gs terkini, kemudian Deploy > Manage deployments > Edit > Version: New version > Deploy.' : j.error);
     const el = document.querySelector('#s_log'); if (el && el.textContent !== undefined) el.textContent = '✓ Disimpan ke Google Sheet ' + new Date().toLocaleTimeString();
-  } catch (e) { const m = 'Gagal simpan ke Google Sheet: ' + (e.message || e); lg('✗ ' + m); toast(m); }
+    simpanCapKotor(DB.settings.kodSekolah, capHantar);
+    return true;
+  } catch (e) { const m = 'Gagal simpan ke Google Sheet: ' + (e.message || e); lg('✗ ' + m); toast(m); return false; }
 }
 
 const byId = (arr, id) => arr.find(x => x.id === id);
@@ -3898,11 +3924,29 @@ async function syncSheet(manual) {
       }
       throw new Error(j.error || 'Apps Script ralat');
     }
+    // v42 — Sesi Kekal: perubahan tempatan belum disegerak (cth selepas log
+    // masuk semula) dihantar dahulu — jangan tulis ganti DB tempatan dengan
+    // salinan Sheet yang lebih lama. Jika hantaran gagal, kekalkan DB tempatan.
+    if (adaPerubahanBelumSync(S.kodSekolah)) {
+      log('• Perubahan tempatan belum disegerak — menghantar ke Google Sheet dahulu ...');
+      const okHantar = await pushToSheet(true);
+      if (!okHantar) {
+        log('✖ Hantaran gagal — data tempatan dikekalkan. Semak internet dan cuba lagi.');
+        if (manual) toast('Data tempatan belum sempat disegerak — dikekalkan. Cuba lagi sebentar lagi.');
+        else toast('Segerak Google Sheet gagal — memaparkan data tersimpan.');
+        return;
+      }
+      log('✓ Perubahan tempatan dihantar — data tempatan dikekalkan.');
+      if (bar) bar.style.width = '100%';
+      if (manual) setTimeout(() => go('view'), 900); else go(current === 'home' ? 'view' : current);
+      return;
+    }
     if (bar) bar.style.width = '80%';
     if (j.hasState && j.state) {
       const saved = j.state;
       Object.assign(saved.settings, { autoSync: S.autoSync, extraTabs: S.extraTabs, kodSekolah: j.kod, namaSekolah: j.nama, jenisSekolah: j.jenis });
       suppressPush = true; DB = saved; normalize(); save(); suppressPush = false;
+      simpanCapKotor(S.kodSekolah);
       log('✓ Data ' + (j.nama || j.kod) + ' dimuat dari Google Sheet.'); if (bar) bar.style.width = '100%';
       if (manual) setTimeout(() => go('view'), 900); else go(current === 'home' ? 'view' : current);
       return;
@@ -3911,6 +3955,7 @@ async function syncSheet(manual) {
     const res = buildFromTabs(j.tabs, log);
     res.d.settings.autoSync = S.autoSync; res.d.settings.extraTabs = S.extraTabs;
     applyImport(res, log); if (bar) bar.style.width = '100%';
+    simpanCapKotor(S.kodSekolah);
     if (manual) setTimeout(() => go('view'), 900); else go(current === 'home' ? 'view' : current);
   } catch (e) {
     log('✖ Gagal: ' + e.message + '. Pastikan sheet dikongsi "Sesiapa yang mempunyai pautan" dan ada internet.');
@@ -4015,8 +4060,14 @@ async function bukaSekolah() {
   if (!kod) return toast('Masukkan kod sekolah (cth ABC1234).');
   if (isDemoKod(kod)) return bukaContoh(kod);
   tamatDemo();
-  DB.settings.kodSekolah = kod; save();
-  await syncSheet(true);
+  // v42 — Tukar sekolah: batalkan hantaran tertunda sekolah lama dan sekat
+  // hantaran baharu sepanjang pertukaran, supaya data sekolah lama tidak
+  // dihantar ke tab sekolah baharu pada sambungan perlahan.
+  clearTimeout(pushTimer); pushTimer = null; suppressPush = true;
+  try {
+    DB.settings.kodSekolah = kod; save();
+    await syncSheet(true);
+  } finally { suppressPush = false; }
 }
 // v18 — Daftar / log masuk. Akaun disimpan dalam Google Sheet (tab _PENGGUNA).
 async function authPost(body) {
@@ -4024,9 +4075,22 @@ async function authPost(body) {
   const j = await r.json(); if (!j.ok) throw new Error(j.error || 'Gagal.'); return j;
 }
 function selepasAuth(j) {
+  // v42 — Sesi Kekal: log masuk semula pengguna YANG SAMA kekalkan data jadual
+  // tempatan (KEY) dan PIN sekolah — jangan padam. Pengguna BERLAINAN (atau
+  // peranti baharu tanpa sesi lama) mula bersih seperti dahulu. Emel sesi lama
+  // dikenali melalui sesi hidup atau dt-emel-terakhir (disimpan perluLogin
+  // bila sesi ditamatkan), kerana sesi sudah dibuang sebelum log masuk semula.
+  const lama = getSession();
+  let emelLama = '';
+  try { emelLama = (lama && lama.emel) || localStorage.getItem(EMEL_AKHIR_KEY) || ''; } catch (e) {}
+  const samaPengguna = !!emelLama && String(emelLama).toLowerCase() === String(j.emel || '').toLowerCase();
   setSession({ nama: j.nama, emel: j.emel, kod: j.kod || '', peranan: j.peranan, token: j.token });
-  try { localStorage.removeItem(KEY); localStorage.removeItem('dt-school-pin'); } catch (e) {}
-  DB = blank(); demoMode = false; demoBackup = null;
+  try { localStorage.removeItem(EMEL_AKHIR_KEY); } catch (e) {}
+  if (!samaPengguna) {
+    try { localStorage.removeItem(KEY); localStorage.removeItem('dt-school-pin'); localStorage.removeItem(DIRTY_KEY); } catch (e) {}
+    DB = blank();
+  }
+  demoMode = false; demoBackup = null;
 }
 async function daftarPengguna() {
   const nama = $('#r_nama').value.trim(), emel = $('#r_emel').value.trim(), pass = $('#r_pass').value, kod = normKod($('#r_kod').value);
@@ -4067,7 +4131,7 @@ async function logMasukMaster() {
 function logKeluar() {
   if (!confirm('Log keluar? Data jadual dalam peranti ini akan dipadam.')) return;
   setSession(null);
-  try { localStorage.removeItem(KEY); localStorage.removeItem('dt-school-pin'); } catch (e) {}
+  try { localStorage.removeItem(KEY); localStorage.removeItem('dt-school-pin'); localStorage.removeItem(DIRTY_KEY); localStorage.removeItem(EMEL_AKHIR_KEY); } catch (e) {}
   DB = blank(); demoMode = false; demoBackup = null;
   go('auth');
 }

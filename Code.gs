@@ -1,5 +1,8 @@
 /**
- * Digital Timetable + Relief — Google Apps Script (Code.gs) — v22
+ * Digital Timetable + Relief — Google Apps Script (Code.gs) — v25
+ * v25 — Sesi Kekal: logMasuk/logMasukMaster guna SEMULA token yang masih sah
+ * (dapatkanToken_) — log masuk di tab/peranti kedua tidak lagi membunuh sesi
+ * pertama. Luput disegar ke kini+30 hari setiap log masuk (sliding expiry).
  * v22 — Fail format Google Sheet: tindakan restorePengguna (akaun dari tab
  * _PENGGUNA, hash/salt ditulis semula as-is, Master Admin sahaja).
  * v21 — Satu tab setiap sekolah (audit: semua tulis hanya ke tab kod sekolah);
@@ -178,6 +181,22 @@ function buatToken_(ss, u) {
   tulisPengguna_(ss, u);
   return { token: u.token, luput: u.luput };
 }
+// v25 — Sesi Kekal: token masih sah? (wujud DAN luput masih di masa depan).
+function tokenMasihSah_(u) {
+  return !!(u && u.token && u.luput && new Date(u.luput).getTime() > Date.now());
+}
+// v25 — Sesi Kekal: log masuk semula (tab/peranti kedua) guna SEMULA token
+// yang masih sah — sesi pertama tidak lagi terbunuh serta-merta. Luput
+// disegar ke kini+30 hari (sliding expiry) supaya pengguna aktif tidak
+// tamat mengejut; satu tulis sahaja. Jika token tiada/tamat, jana baharu.
+function dapatkanToken_(ss, u) {
+  if (tokenMasihSah_(u)) {
+    u.luput = new Date(Date.now() + TOKEN_HARI * 24 * 3600 * 1000).toISOString();
+    tulisPengguna_(ss, u);
+    return { token: u.token, luput: u.luput };
+  }
+  return buatToken_(ss, u);
+}
 function semakToken_(ss, emel, token) {
   if (!emel || !token) return null;
   var u = cariPengguna_(ss, emel);
@@ -226,13 +245,13 @@ function logMasuk_(ss, body) {
   if (!u) throw new Error('Emel tidak dijumpai — sila daftar dahulu.');
   if (sha256Hex_(u.salt + ':' + pass) !== u.hash) throw new Error('Kata laluan salah.');
   if (u.peranan !== 'master' && normKod_(u.kod) !== kod) throw new Error('Kod sekolah tidak sepadan dengan akaun ini.');
-  return sesiOut_(u, buatToken_(ss, u));
+  return sesiOut_(u, dapatkanToken_(ss, u));
 }
 function logMasukMaster_(ss, body) {
   var m = pastikanMaster_(ss);
   var pass = String(body.password || '');
   if (sha256Hex_(m.salt + ':' + pass) !== m.hash) throw new Error('Kata laluan Master Admin salah.');
-  return sesiOut_(m, buatToken_(ss, m));
+  return sesiOut_(m, dapatkanToken_(ss, m));
 }
 function schoolSheet_(ss, kod, create) {
   var sh = ss.getSheetByName(kod);
