@@ -2,7 +2,7 @@
 <html lang="ms">
 <head>
 <meta charset="utf-8">
-<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyKnKTZ8vJICLbY3__SkVVB9CGcMmFPvUzXF1mV8z4peteGECBwxIGax5BurzD1Yrfe/exec';</script>
+<script>/* WEB APP URL — SATU Google Sheet untuk semua sekolah di Malaysia. Tukar URL di sini sahaja (baris ke-5). */ const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyN9w1BWXlBXn8i26DdaRdTN6NlEs306uHhH0jTWY0J0AOL6191oQlr5bCyAXgf6jAM/exec';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digital Timetable — Penjana Jadual Waktu Guru</title>
 <meta name="description" content="Digital Timetable: jana jadual waktu guru, kelas dan bilik secara automatik.">
@@ -1677,7 +1677,8 @@ function repairSeed(ctx, best, locked) {
     return !drop;
   }).filter(c => !(c.bundle && dropB.has(c.bundle)));
   const base = [...locked, ...keep]; const units = [];
-  DB.lessons.forEach(l => remainingParts(l, base).forEach(len => units.push({ lessonId: l.id, len, diff: len * 2 + l.classIds.length * 2 + l.teacherIds.length * 2 })));
+  // v39 — Larian atomik dikumpul semula di sini juga (baik pulih tidak boleh pecahkan larian).
+  DB.lessons.forEach(l => units.push(...unitUntukLarian(l, remainingParts(l, base), l.classIds.length * 2 + l.teacherIds.length * 2, ctx)));
   return { keep, units };
 }
 function filterFeasibilityErrors(ctx) {
@@ -1959,15 +1960,15 @@ function conflicts(occ, ctx, lessonId, len, d, p) {
   if (l.roomId) semakMasa(occ.roomDay, [l.roomId]);
   return [...found];
 }
+// v39 — Had sesi sehari pelajaran single (= Max Blok, satu larian sehari).
+// Lantai ceil(perWeek/hari) elak pelajaran besar tersekat bila MaxBlok × hari < perWeek.
+function hadSesiSingle(l, ctx) { return Math.max(Math.min(4, Math.max(1, +l.maxBlok || 1)), Math.ceil(l.perWeek / ctx.D)); }
 function softOk(occ, ctx, lessonId, len, d, p) {
   const l = ctx.lmap[lessonId];
   // v38 — Pelajaran single: had sesi sehari = maxBlok (satu turutan sehari),
   // bukan ceil(sesi/hari) yang hanya membenarkan 1 single sehari dan terus
-  // menghalang turutan 2-3. Lantai ceil(perWeek/hari) elak pelajaran besar
-  // tersekat bila maxBlok × hari < perWeek.
-  const limit = l.single
-    ? Math.max(Math.min(4, Math.max(1, +l.maxBlok || 1)), Math.ceil(l.perWeek / ctx.D))
-    : Math.max(1, Math.ceil(ctx.sessions[l.id] / ctx.D));
+  // menghalang turutan 2-3.
+  const limit = l.single ? hadSesiSingle(l, ctx) : Math.max(1, Math.ceil(ctx.sessions[l.id] / ctx.D));
   if ((occ.perDay[l.id + ':' + d] || 0) >= limit) return false;
   const f = ctx.filters;
   for (const tid of l.teacherIds) {
@@ -2004,6 +2005,9 @@ function score(occ, ctx, lessonId, len, d, p) {
   // dengan unit pelajaran sama yang sudah diletak, selagi turutan terhasil
   // tidak melebihi maxBlok. Bonus sahaja — kalau tiada slot bersebelahan
   // yang bebas, kad tetap diletak di slot patuh lain.
+  // v39 — Bonus ini kekal HANYA untuk unit single BUKAN larian (cth pelajaran
+  // single bergabungan); larian atomik tidak guna bonus ini — larianOk sudah
+  // larang larian bercantum dengan kad pelajaran sama yang sedia ada.
   if (l.single && len === 1) {
     const r = runBersebelahan(ctx, occ, l, d, p);
     const cap = Math.min(4, Math.max(1, +l.maxBlok || 4));
@@ -2018,6 +2022,116 @@ function score(occ, ctx, lessonId, len, d, p) {
   });
   l.classIds.forEach(c => { const cc = occ.cls[c] || {}; if (p > 0 && !cc[key3(d, p - 1)]) sc += 0.5; if (l.group && cc[key3(d, p)]) sc -= 4; for (let k = 0; k < len; k++) (cc[key3(d, p + k)] || []).forEach(x => { if (combinedShare(l, ctx.lmap[x.lessonId])) sc -= 6; }); });
   return sc;
+}
+// v39 — TURUTAN ATOMIK (Naim 2026-11-30): kad single satu pelajaran MESTI
+// membentuk larian bersaiz tepat Max Blok, kecuali paling banyak SATU larian
+// baki (saiz = n % MaxBlok, n = bilangan kad single yang berjaya diletak).
+// Cth: 6 waktu Max 2 → 2+2+2; 5 waktu Max 2 → 2+2+1; 10 waktu Max 2 →
+// 2+2+2+2+2; 7 waktu Max 3 → 3+3+1; 8 waktu Max 3 → 3+3+2. Larian diletak
+// secara atomik (semua kad sekali gus bersebelahan ikut jam dinding) atau
+// langsung TIDAK diletak — JANGAN sesekali letak kad single bersepah
+// semata-mata kerana slot bersebelahan tiada (larian itu kekal Belum disusun
+// supaya Naim boleh seret masuk sendiri).
+// Saiz larian daripada n kad dan had cap: [cap, cap, ..., baki].
+function larianSaiz(n, cap) {
+  cap = Math.min(4, Math.max(1, +cap || 1));
+  const out = []; let r = Math.max(0, n | 0);
+  while (r > cap) { out.push(cap); r -= cap; }
+  if (r > 0) out.push(r);
+  return out;
+}
+// Kira saiz setiap larian kad pelajaran l yang sudah diletak (ikut hari +
+// kesinambungan jam dinding; kad len>1 dikira mengikut rentangnya).
+function kiraLarian(ctx, l, cards) {
+  const cid = l.classIds[0]; const st = ctx.setByClass[cid]; const times = (st && st.times) || [];
+  const byDay = {};
+  cards.forEach(c => { if (c.lessonId !== l.id) return; (byDay[c.day] = byDay[c.day] || []).push(c); });
+  const runs = [];
+  for (const d of Object.keys(byDay)) {
+    const cs = byDay[d].sort((a, b) => a.period - b.period);
+    let cur = 0, lastEnd = -1;
+    for (const c of cs) {
+      const sambung = cur > 0 && c.period === lastEnd && times[lastEnd - 1] && times[lastEnd] && times[lastEnd - 1].e === times[lastEnd].s;
+      if (sambung) cur += c.len; else { if (cur > 0) runs.push(cur); cur = c.len; }
+      lastEnd = c.period + c.len;
+    }
+    if (cur > 0) runs.push(cur);
+  }
+  return runs;
+}
+// Penalti pelanggaran turutan: bilangan kad dalam larian pendek yang tidak
+// dibenarkan (melebihi SATU larian baki). 0 = invariant dipatuhi. Larian
+// bersaiz tepat Max Blok tidak dikira; larian baki yang betul tidak dikira;
+// cap 1 sentiasa 0 (setiap single adalah lariannya sendiri).
+function penaltiLarian(ctx, cards) {
+  const byLesson = {};
+  cards.forEach(c => { const l = ctx.lmap[c.lessonId]; if (l && l.single) (byLesson[c.lessonId] = byLesson[c.lessonId] || []).push(c); });
+  let total = 0;
+  for (const id of Object.keys(byLesson)) {
+    const l = ctx.lmap[id]; const cap = Math.min(4, Math.max(1, +l.maxBlok || 1));
+    if (cap <= 1) continue;
+    const cs = byLesson[id]; const n = cs.length; const baki = n % cap;
+    const runs = kiraLarian(ctx, l, cs);
+    const pendek = runs.filter(s => s < cap);
+    if (!pendek.length) continue;
+    const dibenar = (baki > 0 && pendek.includes(baki)) ? baki : Math.max(...pendek);
+    total += pendek.reduce((a, s) => a + s, 0) - dibenar;
+  }
+  return total;
+}
+// v39 — Semak satu larian k kad single boleh diletak pada (d,p): keras
+// (conflicts len=k — rehat, jurang, slot terhalang, clash guru/bilik/kelas),
+// bersambung ikut jam dinding, tidak bercantum dengan kad pelajaran sama
+// yang sedia ada (elak larian melebihi MaxBlok), had sesi harian + penapis
+// guru (guna softOk len=k).
+function larianOk(occ, ctx, lessonId, k, d, p) {
+  const l = ctx.lmap[lessonId]; if (!l || k < 1) return false;
+  const cf = conflicts(occ, ctx, lessonId, k, d, p);
+  if (!cf || cf.length) return false;
+  const cid = l.classIds[0]; const st = ctx.setByClass[cid]; const times = (st && st.times) || [];
+  for (let i = 0; i < k - 1; i++) { const a = times[p + i], b = times[p + i + 1]; if (!a || !b || a.e !== b.s) return false; }
+  const samaPada = pp => { if (pp < 0 || pp >= ctx.P) return false; const arr = (occ.cls[cid] || {})[key3(d, pp)] || []; return arr.some(c => c.lessonId === lessonId); };
+  if (samaPada(p - 1) && times[p - 1] && times[p] && times[p - 1].e === times[p].s) return false;
+  if (samaPada(p + k) && times[p + k - 1] && times[p + k] && times[p + k - 1].e === times[p + k].s) return false;
+  if ((occ.perDay[lessonId + ':' + d] || 0) + k > hadSesiSingle(l, ctx)) return false;
+  return softOk(occ, ctx, lessonId, k, d, p);
+}
+let runSeq = 0;
+// v39 — Letak satu larian (k kad len=1 bersebelahan) secara atomik. Pulangkan
+// true jika diletak; false jika tiada slot (larian kekal belum disusun —
+// JANGAN letak bersepah). Tiada guguran (bump) untuk larian. Kad satu larian
+// ditanda bundle 'r...' yang sama supaya repairSeed membuang/mengekalkan
+// larian bersama dan penyelesai tidak menggugurkan sebahagian larian
+// (laluan bump sudah langkau kad berbundle).
+function placeRun(occ, ctx, u, all, placed) {
+  const l = ctx.lmap[u.lessonId]; if (!l) return false;
+  const k = u.run;
+  let best = null, bestSc = Infinity;
+  for (const [d, p] of all) {
+    if (!larianOk(occ, ctx, u.lessonId, k, d, p)) continue;
+    let sc = 0;
+    for (let i = 0; i < k; i++) sc += score(occ, ctx, u.lessonId, 1, d, p + i);
+    if (sc < bestSc) { bestSc = sc; best = [d, p]; }
+  }
+  if (!best) return false;
+  const bid = 'r' + (++runSeq) + '-' + Date.now().toString(36);
+  for (let i = 0; i < k; i++) { const c = { lessonId: u.lessonId, day: best[0], period: best[1] + i, len: 1, locked: false, bundle: bid }; occAdd(occ, ctx, c, 1); placed.push(c); }
+  return true;
+}
+// v39 — Bina unit penyelesai untuk satu pelajaran: pelajaran single (bukan
+// gabungan) dikumpul jadi larian atomik; lain-lain kekal unit biasa.
+// `parts` = baki len daripada remainingParts (semua 1 untuk pelajaran single).
+// `diff` = asas kesukaran (tanpa len); unit larian terima diff + k*2.
+function unitUntukLarian(l, parts, diff, ctx) {
+  if (l.single && !inGroupSet(l, ctx)) {
+    const cap = Math.min(4, Math.max(1, +l.maxBlok || 1));
+    const ones = parts.filter(x => x === 1);
+    const lain = parts.filter(x => x !== 1);
+    const out = larianSaiz(ones.length, cap).map(k => ({ lessonId: l.id, len: k, run: k, diff: diff + k * 2 }));
+    lain.forEach(len => out.push({ lessonId: l.id, len, diff: diff + len * 2 }));
+    return out;
+  }
+  return parts.map(len => ({ lessonId: l.id, len, diff: diff + len * 2 }));
 }
 // GABUNGAN: kad kumpulan dalam set gabungan kelas (cth PAI, PM) dijana sebagai satu ikatan
 // dan sentiasa diletakkan pada slot yang sama — tidak boleh dipisahkan.
@@ -2066,7 +2180,7 @@ function placeBundle(occ, ctx, u, all, placed, mayBump) {
   for (const [d, p] of all) {
     const cf = new Set(); let bad = false;
     for (const m of u.members) { const r = conflicts(occ, ctx, m.lessonId, u.len, d, p); if (!r) { bad = true; break; } r.forEach(x => cf.add(x)); }
-    if (bad || !cf.size || cf.size > 2 || [...cf].some(x => x.locked || x.bundle)) continue;
+    if (bad || !cf.size || cf.size > 2 || [...cf].some(x => x.locked || x.bundle || (ctx.lmap[x.lessonId] && ctx.lmap[x.lessonId].single))) continue;
     cf.forEach(x => occAdd(occ, ctx, x, -1));
     const ok = bundleFits(occ, ctx, u, d, p) !== null;
     cf.forEach(x => occAdd(occ, ctx, x, 1));
@@ -2097,6 +2211,9 @@ async function attempt(ctx, lockedCards, units, shouldStop = () => false, bound 
       if (shouldStop()) { unplaced.push(...queue); break; }
     }
     const u = queue.shift();
+    // v39 — Larian atomik: letak keseluruhan larian sekali gus, atau langsung
+    // tidak diletak (kekal belum disusun). Tiada guguran (bump) untuk larian.
+    if (u.run) { if (placeRun(occ, ctx, u, all, placed)) continue; unplaced.push(u); missingLen += u.len; if (missingLen > bound) { unplaced.push(...queue); queue.length = 0; return { placed, missing: Infinity, filterIssues: [], aborted: true }; } continue; }
     if (u.members) { const r = placeBundle(occ, ctx, u, all, placed, budget-- > 0); if (r) { if (Array.isArray(r)) queue.unshift(...r); continue; } unplaced.push(...u.members); missingLen += u.len * u.members.length; if (missingLen > bound) { return { placed, missing: Infinity, filterIssues: [], aborted: true }; } continue; }
     let best = null, bestSc = Infinity; const cfs = new Array(all.length);
     for (let ai = 0; ai < all.length; ai++) {
@@ -2112,7 +2229,9 @@ async function attempt(ctx, lockedCards, units, shouldStop = () => false, bound 
       const cand = [];
       for (let ai = 0; ai < all.length; ai++) {
         const [d, p] = all[ai]; const cf = cfs[ai];
-        if (!cf || !cf.length || cf.length > 2 || cf.some(x => x.locked || x.bundle)) continue;
+        // v39 — Jangan gugurkan kad pelajaran single: kad yang digugur akan
+        // beratur semula sebagai single bersendirian dan memecahkan larian.
+        if (!cf || !cf.length || cf.length > 2 || cf.some(x => x.locked || x.bundle || (ctx.lmap[x.lessonId] && ctx.lmap[x.lessonId].single))) continue;
         cf.forEach(x => occAdd(occ, ctx, x, -1));
         const ok = softOk(occ, ctx, u.lessonId, u.len, d, p);
         cf.forEach(x => occAdd(occ, ctx, x, 1));
@@ -2157,7 +2276,8 @@ async function runGenerate(untilComplete = false) {
     const tLoad = l.teacherIds.reduce((a, t) => a + sumPeriods(DB.lessons.filter(x => x.teacherIds.includes(t))), 0);
     const offs = l.teacherIds.reduce((a, t) => a + Object.keys(ctx.tMap[t]?.off || {}).length, 0) + l.classIds.reduce((a, c) => a + Object.keys(ctx.cMap[c]?.off || {}).length, 0);
     const diff = tLoad / (ctx.D * ctx.P) * 10 + offs * 0.15 + (l.roomId ? 3 : 0) + l.classIds.length * 2 + l.teacherIds.length * 2;
-    parts.forEach(len => units.push({ lessonId: l.id, len, diff: diff + len * 2 }));
+    // v39 — Pelajaran single (bukan gabungan) dikumpul jadi larian atomik.
+    units.push(...unitUntukLarian(l, parts, diff, ctx));
   });
   const total = units.reduce((a, u) => a + u.len, 0);
   const bar = $('#gbar'), msg = $('#gmsg'), btn = $('#genBtn');
@@ -2177,6 +2297,11 @@ async function runGenerate(untilComplete = false) {
   });
   const missingOf = cards => DB.lessons.reduce((n, l) => n + remainingParts(l, cards).reduce((a, len) => a + len, 0), 0);
   let best = { placed: baseline, missing: missingOf(baseline), filterIssues: teacherFilterIssues(ctx, baseline) };
+  // v39 — Skor hasil: waktu belum disusun + isu penapis + 2× penalti larian.
+  // Larian yang berpecah (kad single terasing) lebih buruk daripada larian
+  // yang belum disusun — Naim boleh seret masuk larian yang belum disusun,
+  // tetapi kad bersepah mesti disusun semula satu demi satu.
+  const skorHasil = r => r.missing + r.filterIssues.length + 2 * penaltiLarian(ctx, r.placed);
   const elapsed = () => (performance.now() - t0) / 1000;
   const shouldStop = () => generationStopRequested || (!untilComplete && elapsed() >= secs);
   const showProgress = () => {
@@ -2186,8 +2311,8 @@ async function runGenerate(untilComplete = false) {
   let error = null;
   showProgress();
   try {
-    while ((best.missing > 0 || best.filterIssues.length) && !shouldStop()) {
-      const bestScore = best.missing + best.filterIssues.length;
+    while ((best.missing > 0 || best.filterIssues.length || penaltiLarian(ctx, best.placed) > 0) && !shouldStop()) {
+      const bestScore = skorHasil(best);
       // Separuh cubaan membaiki hasil terbaik (lebih pantas), selebihnya bermula semula untuk kepelbagaian.
       let r;
       if (tries > 0 && best.placed.length > locked.length && Math.random() < 0.8) {
@@ -2197,7 +2322,7 @@ async function runGenerate(untilComplete = false) {
       tries++;
       if (r.aborted) { if (tries % 5 === 0) { showProgress(); await new Promise(resolve => setTimeout(resolve, 0)); } continue; }
       r.filterIssues = teacherFilterIssues(ctx, r.placed);
-      if ((r.missing === 0 && !r.filterIssues.length) || r.missing + r.filterIssues.length < best.missing + best.filterIssues.length) { best = r; DB.cards = best.placed; save(); }
+      if (skorHasil(r) < skorHasil(best)) { best = r; DB.cards = best.placed; save(); }
       showProgress();
       await new Promise(resolve => setTimeout(resolve, 0));
     }
@@ -2469,6 +2594,19 @@ function overviewHTMLUnion(type, list) {
   return h + '</tbody></table>';
 }
 function unplacedMove(lessonId,len) {
+  const l = lessonOf(lessonId);
+  // v39 — Pelajaran single (bukan gabungan): pil mewakili SATU LARIAN penuh
+  // (bukan satu kad) — pil mesti diletak sebagai larian bersebelahan, bukan
+  // kad DOUBLE bercantum dan bukan kad single bersepah.
+  if (l && l.single) {
+    const ctx0 = buildCtx(0);
+    if (!inGroupSet(l, ctx0)) {
+      const baki = remainingParts(l, DB.cards).filter(x => x === 1).length;
+      const saiz = larianSaiz(baki, Math.min(4, Math.max(1, +l.maxBlok || 1)));
+      if (saiz.length) { const k = saiz[0]; return { card: null, lessonId, len: 1, run: k, members: Array.from({ length: k }, () => ({ lessonId, len: 1 })) }; }
+      return null;
+    }
+  }
   const units=DB.lessons.flatMap(l=>remainingParts(l,DB.cards).map(n=>({lessonId:l.id,len:n,diff:0})));
   const u=bundleUnits(buildCtx(0),units).find(u=>u.len===len && (u.lessonId===lessonId || u.members?.some(m=>m.lessonId===lessonId)));
   return u ? {card:null,lessonId,len,members:u.members || [u]} : null;
@@ -2480,6 +2618,27 @@ function unplacedMove(lessonId,len) {
 function suggestedSlots(move, paksa) {
   if(!move || generating) return [];
   const ctx=buildCtx(0),occ=emptyOcc();DB.cards.forEach(c=>occAdd(occ,ctx,c,1));
+  // v39 — Larian atomik: cari slot (d,p) untuk keseluruhan larian k kad
+  // single bersebelahan. Paksa: hanya semak keras (conflicts + selanjar).
+  if (move.run) {
+    const l = ctx.lmap[move.lessonId]; if (!l) return [];
+    const k = move.run, runSlots = [];
+    const selanjar = p => { const st = ctx.setByClass[l.classIds[0]]; const times = (st && st.times) || []; for (let i = 0; i < k - 1; i++) { const a = times[p + i], b = times[p + i + 1]; if (!a || !b || a.e !== b.s) return false; } return true; };
+    for (let d = 0; d < ctx.D; d++) for (let p = 0; p + k <= ctx.P; p++) {
+      if (paksa) {
+        const cf = conflicts(occ, ctx, move.lessonId, k, d, p);
+        if (!cf || cf.length || !selanjar(p)) continue;
+        runSlots.push({ day: d, period: p });
+      } else {
+        if (!larianOk(occ, ctx, move.lessonId, k, d, p)) continue;
+        let okMin = true;
+        for (const tid of l.teacherIds) { if (!ctx.tMap[tid]) continue; if (ctx.filters.minEnabled && (occ.tDay[tid + ':' + d] || 0) + k < ctx.filters.minDay) { okMin = false; break; } }
+        if (!okMin) continue;
+        runSlots.push({ day: d, period: p });
+      }
+    }
+    return runSlots;
+  }
   const members=move.members || [{lessonId:move.lessonId,len:move.len}], slots=[];
   for(let d=0;d<ctx.D;d++) for(let p=0;p+move.len<=ctx.P;p++) {
     const added=[];let ok=true;
@@ -2512,6 +2671,12 @@ function placeSuggested(move,d,p,paksa) {
   // langgar penapis) + paksaSebab simpan filter yang dilanggar (untuk tooltip
   // dan Semakan data).
   const sebabPaksa=paksa ? sebabTolakPaksa(move,d,p) : '';
+  // v39 — Larian: k kad len=1 bersebelahan, ditanda bundle 'r...' yang sama.
+  if (move.run) {
+    const bid = 'r' + (++runSeq) + '-' + Date.now().toString(36);
+    for (let i = 0; i < move.run; i++) DB.cards.push({ lessonId: move.lessonId, len: 1, day: d, period: p + i, locked: false, bundle: bid, ...(paksa ? { paksa: true, paksaSebab: sebabPaksa } : {}) });
+    selectedUnplaced = null; save(); render(); return true;
+  }
   (move.members || [{lessonId:move.lessonId}]).forEach(m=>DB.cards.push({lessonId:m.lessonId,len:move.len,day:d,period:p,locked:false, ...(paksa ? {paksa:true, paksaSebab:sebabPaksa} : {})}));
   selectedUnplaced=null;save();render();return true;
 }
@@ -2665,6 +2830,16 @@ function pelanggaranLembut(occ, ctx, lessonId, len, d, p) {
 function sebabTolakPaksa(move, d, p) {
   const ctx=buildCtx(0), occ=emptyOcc();
   DB.cards.forEach(c=>occAdd(occ,ctx,c,1));
+  // v39 — Larian: semak setiap single dalam larian secara berturutan
+  // (occ dikemas kini selepas setiap single supaya semakan guru tepat).
+  if (move.run) {
+    const sebabRun = [];
+    for (let i = 0; i < move.run; i++) {
+      sebabRun.push(...pelanggaranLembut(occ, ctx, move.lessonId, 1, d, p + i).map(v => v.teks));
+      occAdd(occ, ctx, { lessonId: move.lessonId, len: 1, day: d, period: p + i }, 1);
+    }
+    return sebabRun.join('; ') || 'penapis guru/gabungan';
+  }
   const members=move.members || [{lessonId:move.lessonId,len:move.len}];
   const sebab=[];
   for(const m of members) {
@@ -2708,7 +2883,7 @@ function cubaLetakPaksa(move, d, p) {
   const sebab=sebabTolakPaksa(move,d,p);
   const l=lessonOf(move.lessonId);
   const hari=DB.settings.days[d] || ('Hari ' + (d+1));
-  openModal(`<h3>Paksa letak kad?</h3><p>Slot <b>${esc(hari)} waktu ${p+1}</b> tidak mematuhi <b>${esc(sebab)}</b>, tetapi <b>tiada clash</b> guru/bilik/kelas dan bukan waktu rehat.</p><p class="muted">${l ? esc(subj(l.subjectId).name) + ' (' + esc(lClasses(l)) + ') · ' + esc(lTeachers(l)) + ' · ' + move.len + ' waktu' : ''}</p><div class="actions"><button class="btn" onclick="closeModal()">Batal</button><button class="btn pri" id="paksaLetakBtn">Paksa letak</button></div>`);
+  openModal(`<h3>Paksa letak kad?</h3><p>Slot <b>${esc(hari)} waktu ${p+1}</b> tidak mematuhi <b>${esc(sebab)}</b>, tetapi <b>tiada clash</b> guru/bilik/kelas dan bukan waktu rehat.</p><p class="muted">${l ? esc(subj(l.subjectId).name) + ' (' + esc(lClasses(l)) + ') · ' + esc(lTeachers(l)) + ' · ' + (move.run || move.len) + ' waktu' : ''}</p><div class="actions"><button class="btn" onclick="closeModal()">Batal</button><button class="btn pri" id="paksaLetakBtn">Paksa letak</button></div>`);
   $('#paksaLetakBtn').onclick=()=>{
     if(placeSuggested(move,d,p,true)) { closeModal(); toast('Kad diletakkan (penapis diabaikan) & dikunci 🔒'); }
     else { closeModal(); toast('Slot tidak lagi boleh digunakan. Jadual tidak diubah.'); }
@@ -2737,7 +2912,7 @@ function highlightSuggestions() {
   document.querySelectorAll('table.tt td[data-d]').forEach(td=>{
     if(td.querySelector('.cc') || td.classList.contains('off') || !targetMatches(td,selectedUnplaced))return;
     const d=+td.dataset.d,p=+td.dataset.p;
-    if(slots.some(s=>s.day===d&&p>=s.period&&p<s.period+selectedUnplaced.len))td.classList.add('suggested');
+    if(slots.some(s=>s.day===d&&p>=s.period&&p<s.period+(selectedUnplaced.run||selectedUnplaced.len)))td.classList.add('suggested');
     td.dataset.suggestStart=String(starts.has(d+'-'+p));
   });
   // Highlight the row(s) where this card belongs
@@ -2746,7 +2921,7 @@ function highlightSuggestions() {
   const best=bestSlot(selectedUnplaced,slots);let bestTd=null;
   if(best) document.querySelectorAll('table.tt td[data-d]').forEach(td=>{
     if(td.querySelector('.cc')||!targetMatches(td,selectedUnplaced))return;const d=+td.dataset.d,p=+td.dataset.p;
-    if(d===best.day&&p>=best.period&&p<best.period+selectedUnplaced.len){td.classList.add('best-slot');bestTd=bestTd||td;}
+    if(d===best.day&&p>=best.period&&p<best.period+(selectedUnplaced.run||selectedUnplaced.len)){td.classList.add('best-slot');bestTd=bestTd||td;}
   });
   if(bestTd)bestTd.scrollIntoView({behavior:'smooth',block:'nearest',inline:'center'});
   if(status)status.textContent=slots.length ? slots.length+' cadangan penempatan'+(best?' · ⭐ Paling sesuai: '+DB.settings.days[best.day]+' waktu '+(best.period+1):'') : 'Tiada slot sesuai yang mematuhi penapis dan gabungan.';
@@ -2824,6 +2999,10 @@ function placeDroppedCard(move, d, p, removeCollisions = false, ignoreCollisions
   }
   if (move.card) {
     groupMates(move.card).forEach(c => { c.day = d; c.period = p; });
+    // v39 — Kad dialih keluar dari lariannya: larutkan tag larian 'r...' pada
+    // semua kad larian itu supaya larian lama tidak lagi mengikat kad-kad ini
+    // (kad yang dialih bergerak sendirian; kad lain kekal di tempatnya).
+    if (move.card.bundle && String(move.card.bundle).startsWith('r')) { const tagLari = move.card.bundle; DB.cards.forEach(c => { if (c.bundle === tagLari) delete c.bundle; }); }
     // v35/v36 — Kad dialih: HANYA kad yang sudah bertanda paksa disemak semula.
     // Patuh -> buang tanda paksa (berhenti berkelip); masih langgar -> kekal
     // tanda + kemas kini sebabnya. Kad biasa TIDAK ditanda bila dialih — elak
